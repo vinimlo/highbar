@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from rich.console import Console
 from rich.markup import escape
+from rich.text import Text
 
 from highbar.domain.models import RunSummary, Status, Suite, TestResult, UsageTotals
 from highbar.engine.usage import amount
@@ -15,6 +18,19 @@ _MARKS = {
     Status.FAILED: ("red", "✗"),
     Status.ERROR: ("yellow", "!"),
 }
+
+
+# A detail line under a test: what failed, wrapped under its own text, not at column 0.
+_DETAIL = "      → "
+
+
+def new_console(**options: Any) -> Console:
+    """A console that colors only what highbar marks up.
+
+    Rich's highlighter colors every number, path and quoted string it finds, so a version,
+    a duration or a log's timestamp came out half white and half cyan.
+    """
+    return Console(highlight=False, **options)
 
 
 def _usage_parts(totals: UsageTotals) -> list[str]:
@@ -57,11 +73,17 @@ def format_summary(summary: RunSummary, *, styled: bool = False) -> str:
     return " | ".join(f"[{style}]{text}[/{style}]" if style else text for text, style in parts)
 
 
+def format_watched(watched_ms: float) -> str:
+    """How long the calls the tests forbid were watched for, the shortest of them."""
+    seconds = watched_ms / 1000
+    return f"Forbidden calls watched {seconds:.1f}s after each reply (agent.watch), not later."
+
+
 class TerminalReporter:
     """Formats test results for terminal output using rich."""
 
     def __init__(self) -> None:
-        self._console = Console()
+        self._console = new_console()
 
     def on_suite_start(self, suite: Suite) -> None:
         self._console.print(f"\n  [bold]{escape(suite.name)}[/bold]")
@@ -75,17 +97,40 @@ class TerminalReporter:
         if result.counts is not None:
             passed, runs, min_pass = result.counts
             test_name += f" {passed}/{runs}" + (f" (min {min_pass})" if min_pass != runs else "")
+        if result.expected is not None:
+            test_name += f" (expected {result.expected})"
         color, mark = _MARKS[result.status]
         self._console.print(f"    [{color}]{mark}[/{color}] {test_name}  [dim]{duration}[/dim]")
+        if result.expected is not None and result.status is Status.PASSED:
+            # A negative control that ended as it should: what made it fail is the
+            # expected part, and it stays in the report.
+            return
         for error in result.errors:
-            self._console.print(f"      [{color}]→ {escape(error)}[/{color}]")
+            self._detail(error, color)
+
+    def _detail(self, error: str, color: str) -> None:
+        """``→ error``, each line past the first indented under the text, to fit the width."""
+        width = max(self._console.width - len(_DETAIL), 20)
+        # A Text, not markup: the error is the agent's text, square brackets included.
+        lines = Text(error, style=color).wrap(self._console, width)
+        for index, line in enumerate(lines):
+            lead = _DETAIL if index == 0 else " " * len(_DETAIL)
+            line.rstrip()  # the space the line was broken at
+            self._console.print(Text.assemble(Text(lead, style=color), line), soft_wrap=True)
 
     def on_warning(self, message: str) -> None:
         self._console.print(f"  [yellow]! {escape(message)}[/yellow]", soft_wrap=True)
 
     def on_run_end(self, summary: RunSummary) -> None:
         self._console.print()
-        self._console.print(f"  {format_summary(summary, styled=True)}")
-        for warning in summary.totals.warnings if summary.totals is not None else ():
-            self.on_warning(f"incomplete sum: {warning}")
-        self._console.print()
+        # One write from the summary line to its blank line (rich buffers inside `with`).
+        # rich exits 1 when a write finds the pipe closed, so a reader that leaves at the
+        # summary must find nothing after it in a write of its own (HB-35).
+        with self._console:
+            self._console.print(f"  {format_summary(summary, styled=True)}")
+            if summary.watched_ms is not None:
+                # HB-53: a call a test forbids is seen only while highbar reads the trace.
+                self._console.print(f"  [dim]{format_watched(summary.watched_ms)}[/dim]")
+            for warning in summary.totals.warnings if summary.totals is not None else ():
+                self.on_warning(f"incomplete sum: {warning}")
+            self._console.print()

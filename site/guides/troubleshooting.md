@@ -39,6 +39,14 @@ The agent must create `highbar.Highbar()` after `HIGHBAR_TRACES_URL` is in its e
 
 `agent.traces` is relative to where you run highbar, not to the spec. Compare the path in the message with the file the agent writes. If they match, the file was deleted or rotated away while the agent ran: highbar's SDK writes it again only with its next record. Create it empty (`: > var/traces.jsonl`), or empty it instead of deleting it.
 
+**The attached agent's trace file is a directory.**
+
+```text
+  ✗ specs/support.highbar.yaml: agent.traces …/support/var/traces.jsonl is a directory, not a file, so no test can see what the agent does. Docker makes one when a bind mount names a file that does not exist yet: remove it, create the file and start the agent again
+```
+
+A bind mount such as `-v ./var/traces.jsonl:/app/traces.jsonl`, or a compose `volumes:` line, with no file at `./var/traces.jsonl` yet, makes an empty directory there. Stop the agent's container, remove the directory, create the file (`: > var/traces.jsonl`) and start it again. A trace file highbar cannot read for another reason, such as its permissions, is named the same way, with the reason.
+
 **The spec is invalid.** The message names the key and the likely fix: `unknown key 'orderd' — did you mean 'ordered'?`. Run `highbar validate` to check every spec without running anything.
 
 ## A test is `error`, not `failed`
@@ -49,6 +57,14 @@ The agent must create `highbar.Highbar()` after `HIGHBAR_TRACES_URL` is in its e
 - **`cannot tell which test made get_order`**: a call with no test id would decide the result. The call was made outside the request's context, typically in a thread the agent started. Start it with `contextvars.copy_context().run(...)`, or pass the tag to `hb.record()`.
 - **`HTTP 307 … redirected to …`**, **`no response in 60s (agent.timeout)`**, **an empty reply**: the request did not get an answer to check. Fix the endpoint, or raise `agent.timeout`.
 - **`session.setup …`**: the session hook failed, and the message is the hook's own.
+
+## The run stops after errors in a row (exit code 4)
+
+```console
+  ✗ 5 executions in a row failed with HTTP 500 from http://localhost:8000/chat (last: 'refund policy'); the infrastructure failed, not the agent, so the run stopped. Exits with 4.
+```
+
+Every one of the last executions got no reply to check, for the same cause, from the same endpoint: the agent, or what it depends on, is down. The tests above the line show each error in full, the body of the reply included, which usually says why. Check the agent's log (`.highbar/logs/` when highbar started it), fix what is down, and run again. To run every execution anyway, pass [`--max-errors 0`](/reference/cli#max-errors).
 
 ## A warning about calls without a test context
 
@@ -77,6 +93,8 @@ These warnings name the keys of `agent.correlate`. See [connecting your agent](/
 ## A call recorded after the test's window closed
 
 highbar reads the trace file `settle_time` milliseconds (500 by default) after the reply arrives. A tool call that ends later, such as a background task, is still found when the next test reads the file: it fails the run it belongs to, with a message that says it was recorded after the window closed. Raise `agent.settle_time` when the agent legitimately finishes work after it replies.
+
+The last test has no next test to read for it. When a test forbids a call (`forbid`, `function_calls: []` or `exclusive`), the run keeps reading the trace file until `agent.watch` (2000 ms by default) after the last reply, and an agent highbar started is stopped only after that, with one more read once it exits. The summary says how long the calls were watched, and the report has `watched_ms` for each such test. A call later than `agent.watch` is not seen: raise it for an agent whose background work takes longer.
 
 ## Looking at the trace file
 

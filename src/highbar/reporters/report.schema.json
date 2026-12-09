@@ -26,7 +26,7 @@
       "type": ["integer", "null"]
     },
     "complete": {
-      "description": "Every test of every spec ran. A run that --max-cost stopped after its last test is complete: stopped says the ceiling was passed.",
+      "description": "Every test of every spec ran all of its executions. A run of part of the tests (--suite, -k or --tag left tests out, see selection) is not complete, even when every test picked ran. A run that --max-cost stopped after its last test is complete: stopped says the ceiling was passed. So is a run that --max-errors stopped at the last execution of its last test.",
       "type": "boolean"
     },
     "stopped": {
@@ -45,12 +45,31 @@
                 "no_specs",
                 "agent_start_failed",
                 "agent_not_observed",
+                "run_setup_failed",
                 "budget_exceeded",
+                "repeated_errors",
                 "interrupted",
                 "crashed"
               ]
             },
             "message": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "selection": {
+      "description": "What --suite, -k and --tag picked, or null when none was given. When they left tests out, complete is false even if every test picked ran, and the exit code follows the tests picked. Options that pick every test still give a selection, with left_out 0.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["suites", "keywords", "tags", "picked", "left_out"],
+          "properties": {
+            "suites": { "type": "array", "items": { "type": "string" } },
+            "keywords": { "type": "array", "items": { "type": "string" } },
+            "tags": { "type": "array", "items": { "type": "string" } },
+            "picked": { "description": "Tests, not executions.", "type": "integer", "minimum": 1 },
+            "left_out": { "description": "Tests the options cut; 0 when they picked every test. Never the tests a stop did not let run.", "type": "integer", "minimum": 0 }
           }
         }
       ]
@@ -98,7 +117,7 @@
       }
     },
     "usage": {
-      "description": "What one turn consumed, as the agent reported it, with the cost from the price table when it sent none. Every field is optional, and null means not reported, which is not zero. null for the whole object: the turn reported no usage.",
+      "description": "What one turn consumed, as the agent reported it or, with agent.llm_proxy, as the proxy read it from each model call, with the cost from the price table when it sent none. Every field is optional, and null means not reported, which is not zero. null for the whole object: the turn reported no usage.",
       "type": ["object", "null"],
       "properties": {
         "model": { "type": ["string", "null"] },
@@ -194,7 +213,10 @@
           "description": "Of the file, read before the first test.",
           "type": ["string", "null"]
         },
-        "complete": { "description": "Every test of this spec ran.", "type": "boolean" },
+        "complete": {
+          "description": "Every test of this spec ran all of its executions. A test --max-errors stopped halfway is in tests, as an error, with the executions it had.",
+          "type": "boolean"
+        },
         "summary": { "$ref": "#/$defs/summary" },
         "totals": { "$ref": "#/$defs/totals" },
         "warnings": { "type": "array", "items": { "type": "string" } },
@@ -203,7 +225,11 @@
           "type": "array",
           "items": { "$ref": "#/$defs/suite" }
         },
-        "tests": { "type": "array", "items": { "$ref": "#/$defs/test" } }
+        "tests": {
+          "description": "The tests that ran, the one --max-errors stopped in included.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/test" }
+        }
       }
     },
     "test": {
@@ -244,7 +270,15 @@
           "description": "What each execution of the test could spend: its own budget, else defaults.budget.",
           "$ref": "#/$defs/budget"
         },
-        "totals": { "$ref": "#/$defs/totals" }
+        "totals": { "$ref": "#/$defs/totals" },
+        "expect_status": {
+          "description": "The state this negative control must end in (expect_status in the spec), or null. status is already judged against it: passed when the test ended exactly there. Its phrasings and executions keep what happened.",
+          "enum": ["failed", "error", null]
+        },
+        "watched_ms": {
+          "description": "For a test that forbids a call (forbid, function_calls: [] or exclusive): how long after its last reply highbar kept reading the trace, at least agent.watch. A call later than that was not seen. null for other tests, and when the run stopped before its last read.",
+          "type": ["number", "null"]
+        }
       }
     },
     "phrasing": {
@@ -308,6 +342,10 @@
         },
         "tools": { "type": "array", "items": { "$ref": "#/$defs/tool" } },
         "usage": { "$ref": "#/$defs/usage" },
+        "agent_usage": {
+          "description": "With agent.llm_proxy: what the agent's own turn records said, when the proxy's count took its place in usage. Shown, not added. null otherwise.",
+          "$ref": "#/$defs/usage"
+        },
         "budget": {
           "description": "The turn's own limit, from the expect of the turn.",
           "$ref": "#/$defs/budget"

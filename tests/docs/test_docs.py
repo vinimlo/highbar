@@ -22,10 +22,13 @@ import pytest
 
 from highbar.engine.parser import parse_spec
 from tests.docs.blocks import Block, blocks, spec_for
+from tests.fixtures.quickstart import move_to_a_free_port
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = [
     ROOT / "README.md",
+    # The translations' blocks are the README's (test_translations.py), checked here too.
+    *sorted(ROOT.glob("README.*.md")),
     *sorted(p for p in (ROOT / "site").rglob("*.md") if "node_modules" not in p.parts),
 ]
 
@@ -140,6 +143,8 @@ def _run_commands(commands: tuple[tuple[str, ...], ...], scenario: str) -> str:
                 + result.stdout
                 + result.stderr
             )
+            if command[1:2] == ("init",):
+                move_to_a_free_port(cwd)  # several suites run at once on the node (HB-40)
         assert result is not None
         return result.stdout
 
@@ -195,7 +200,7 @@ def test_site_prose_has_no_bare_placeholders() -> None:
     """
     found: list[str] = []
     for page in SOURCES:
-        if page.name == "README.md":
+        if page.name.startswith("README"):
             continue
         in_fence = in_vpre = False
         for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), start=1):

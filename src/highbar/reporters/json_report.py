@@ -20,12 +20,24 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
 
-from highbar.domain.models import RunSummary, Spec, UsageTotals, iso_utc
+from highbar.domain.models import (
+    BUDGET_EXCEEDED,
+    REPEATED_ERRORS,
+    RunSummary,
+    Spec,
+    UsageTotals,
+    iso_utc,
+)
 from highbar.engine.secrets import redact
+from highbar.engine.selection import Selection
 from highbar.engine.usage import add_up
 
 SCHEMA_VERSION = 1
 GIT_TIMEOUT_S = 2
+
+# The stops that can come after the last execution of the last test, and leave the run
+# complete: the specs' own `complete` tells.
+CAN_END_COMPLETE = frozenset({BUDGET_EXCEEDED, REPEATED_ERRORS})
 
 
 class ReportError(Exception):
@@ -45,17 +57,28 @@ class JsonReport:
         self._summaries: list[RunSummary] = []
         self._specs: list[dict[str, Any]] = []
         self._stopped: dict[str, str] | None = None
+        self._selection: dict[str, Any] | None = None
 
     @property
     def path(self) -> Path:
         return self._path
 
+    @property
+    def paths(self) -> list[Path]:
+        """Every file this report writes: one here, one per format in ``Reports``."""
+        return [self._path]
+
     def start(self) -> None:
         """Write the unfinished report. Raises ``ReportError``, before any message goes."""
         self._write(self._body(exit_code=None, complete=False))
 
-    def plan(self, specs: list[tuple[str, Spec]]) -> None:
-        """The specs that will run. Hashed now: a file can change during a long run."""
+    def plan(self, specs: list[tuple[str, Spec]], selection: Selection | None = None) -> None:
+        """The specs that will run. Hashed now: a file can change during a long run.
+
+        ``selection`` is what --suite, -k and --tag picked, when they were given: the report
+        of part of the tests has to say so, and is not complete (HB-17).
+        """
+        self._selection = asdict(selection) if selection is not None else None
         for path, spec in specs:
             self._planned[path] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
             self._secrets.update(spec.agent.secrets)
@@ -86,10 +109,16 @@ class JsonReport:
         """Write the final report. Raises ``ReportError``."""
         ran = {spec["path"] for spec in self._specs}
         # A ceiling passed once every test ran left nothing out, and `stopped` says it was
-        # passed (HB-32). Any other reason ended the run halfway.
-        halfway = self._stopped is not None and self._stopped["reason"] != "budget_exceeded"
+        # passed (HB-32); so did repeated errors whose last was the last execution of the
+        # last test (HB-34). Each spec says whether all of its tests ran all they had to.
+        # Any other reason ended the run halfway. Tests that --suite, -k or --tag left
+        # out did not run either: a reader of `complete` (the export) must not take part
+        # of the tests for all of them (HB-17). Options that cut nothing leave the run whole.
+        halfway = self._stopped is not None and self._stopped["reason"] not in CAN_END_COMPLETE
+        cut = self._selection is not None and self._selection["left_out"] > 0
         complete = (
             not halfway
+            and not cut
             and ran >= set(self._planned)
             and all(spec["complete"] for spec in self._specs)
         )
@@ -105,17 +134,29 @@ class JsonReport:
             "exit_code": exit_code,
             "complete": complete,
             "stopped": self._stopped,
+            "selection": self._selection,
             "git_sha": self._git_sha,
             "summary": _totals(self._summaries),
             "totals": _usage_totals(add_up(usages)),
             "specs": self._specs,
         }
 
-    def _write(self, body: dict[str, Any]) -> None:
+    def _render(self, body: dict[str, Any]) -> bytes:
+        """The file's bytes for ``body``: JSON here, another format in a subclass."""
         # default=str: a value in agent.correlate may be a date from YAML. A surrogate the
         # agent sent has no UTF-8 form, and becomes the JSON escape it came from.
         text = json.dumps(_finite(body), ensure_ascii=False, indent=2, allow_nan=False, default=str)
-        data = (text + "\n").encode("utf-8", "backslashreplace")
+        return (text + "\n").encode("utf-8", "backslashreplace")
+
+    def _write(self, body: dict[str, Any]) -> None:
+        self._replace(self._stage(body))
+
+    def _stage(self, body: dict[str, Any]) -> str:
+        """``body`` in a temporary file next to the report, not yet in its place.
+
+        Raises ``ReportError``, and then leaves no temporary behind.
+        """
+        data = self._render(body)
         temporary: str | None = None
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,10 +169,18 @@ class JsonReport:
                 f.flush()
                 os.fsync(f.fileno())
             os.chmod(temporary, mode)
-            os.replace(temporary, self._path)
         except OSError as e:
             if temporary is not None:
                 Path(temporary).unlink(missing_ok=True)
+            raise ReportError(f"cannot write the report to {self._path}: {e}") from None
+        return temporary
+
+    def _replace(self, temporary: str) -> None:
+        """Put a staged file in the report's place, at once. Raises ``ReportError``."""
+        try:
+            os.replace(temporary, self._path)
+        except OSError as e:
+            Path(temporary).unlink(missing_ok=True)
             raise ReportError(f"cannot write the report to {self._path}: {e}") from None
 
 
