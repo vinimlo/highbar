@@ -1,4 +1,4 @@
-<!-- source: README.md sha256=8dc8f4cf21bb commit=6ef4ffc -->
+<!-- source: README.md sha256=c6c89b7cc42b commit=44407eb -->
 
 > Dies ist eine Übersetzung der englischen README auf dem Stand von Commit `6ef4ffc`, und wenn sich die beiden unterscheiden, gilt die englische [README.md](README.md).
 
@@ -51,7 +51,7 @@ pip install "highbar[quickstart]" && highbar init && highbar run
 
 ## Schnellstart
 
-Du brauchst Python 3.12 oder neuer. `highbar init` schreibt einen kleinen Support-Agenten (FastAPI,
+Du brauchst Python 3.11 oder neuer. `highbar init` schreibt einen kleinen Support-Agenten (FastAPI,
 ohne LLM) und seine Spec ins aktuelle Verzeichnis, und `highbar run` startet ihn mit dem `python`
 aus deinem PATH. Arbeite also in einer virtuellen Umgebung und einem leeren Verzeichnis.
 

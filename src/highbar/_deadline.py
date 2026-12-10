@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TypeVar
+
+T = TypeVar("T")
 
 
-def within[T](
+def within(
     task: Callable[[], T], seconds: float, late: Callable[[], BaseException], *, name: str
 ) -> T:
     """``task`` in a thread of its own, waited for ``seconds`` at most.

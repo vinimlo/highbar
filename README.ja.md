@@ -1,4 +1,4 @@
-<!-- source: README.md sha256=8dc8f4cf21bb commit=6ef4ffc -->
+<!-- source: README.md sha256=c6c89b7cc42b commit=44407eb -->
 
 > このドキュメントはコミット 6ef4ffc 時点の英語版 README の翻訳であり、内容に違いがある場合は英語版の [README.md](README.md) が正となります。
 
@@ -42,7 +42,7 @@ pip install "highbar[quickstart]" && highbar init && highbar run
 
 ## クイックスタート
 
-Python 3.12 以降が必要です。`highbar init` はカレントディレクトリに小さなカスタマーサポート用エージェント（FastAPI、LLM なし）とその spec を書き出し、`highbar run` は PATH 上の `python` でそれを起動します。そのため、仮想環境を有効にした空のディレクトリで作業してください。
+Python 3.11 以降が必要です。`highbar init` はカレントディレクトリに小さなカスタマーサポート用エージェント（FastAPI、LLM なし）とその spec を書き出し、`highbar run` は PATH 上の `python` でそれを起動します。そのため、仮想環境を有効にした空のディレクトリで作業してください。
 
 ```console
 python3 -m venv .venv

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256=8dc8f4cf21bb commit=6ef4ffc -->
+<!-- source: README.md sha256=c6c89b7cc42b commit=44407eb -->
 
 > 이 문서는 커밋 6ef4ffc 시점의 영어 README를 번역한 것이며, 내용이 다를 경우 영어 원문인 [README.md](README.md)가 기준입니다.
 
@@ -43,7 +43,7 @@ pip install "highbar[quickstart]" && highbar init && highbar run
 
 ## 빠른 시작
 
-Python 3.12 이상이 필요합니다. `highbar init`은 현재 디렉터리에 작은 고객 지원 에이전트(FastAPI, LLM 없음)와 그 spec을 만들고, `highbar run`은 PATH에 있는 `python`으로 이 에이전트를 실행합니다. 따라서 가상 환경을 활성화한 빈 디렉터리에서 작업하세요.
+Python 3.11 이상이 필요합니다. `highbar init`은 현재 디렉터리에 작은 고객 지원 에이전트(FastAPI, LLM 없음)와 그 spec을 만들고, `highbar run`은 PATH에 있는 `python`으로 이 에이전트를 실행합니다. 따라서 가상 환경을 활성화한 빈 디렉터리에서 작업하세요.
 
 ```console
 python3 -m venv .venv

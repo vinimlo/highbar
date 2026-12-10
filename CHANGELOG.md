@@ -16,6 +16,7 @@
 ### Changed
 
 - When `--max-cost` is passed only at the last test of the last spec, or by what was read after it, the message that stops the run no longer asks to raise the ceiling to run the rest: nothing was left out. It says what the run spent, over its ceiling, by the end of its last test. The reason, `budget_exceeded`, and the exit code, 3, are the same.
+- Python 3.11 is supported. `requires-python` is `>=3.11`, and CI runs on 3.11, 3.12 and 3.13. A session hook that imports an application still on 3.11 can now run in that application's image.
 
 ### Fixed
 
