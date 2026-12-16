@@ -268,6 +268,44 @@ def _stem(key: str) -> str:
 # so without this check it would silently be compared as a literal.
 _NEAR_MISSES = {_stem(key): key for key in MATCHER_KEYS}
 
+# The names a typo is checked against (I27). The short ones (in, lt, gt, lte, gte, len,
+# any, all) are left out: one letter from them are ordinary argument names (id, min, many).
+_LONG_MATCHER_KEYS = sorted(key for key in MATCHER_KEYS if len(key) > 3)
+# A wrong letter counts only in names this long: `matches` is one wrong letter from
+# `batches` and `matched`, and nothing a tool takes is one letter from `contains`.
+_SUBSTITUTION_FROM = 8
+
+
+def _one_edit(typed: str, name: str) -> bool:
+    """Two letters swapped, one missing or one too many; a wrong one in a long name."""
+    if len(typed) == len(name):
+        diff = [i for i, (a, b) in enumerate(zip(typed, name, strict=True)) if a != b]
+        if len(diff) == 1:
+            return len(name) >= _SUBSTITUTION_FROM
+        return (
+            len(diff) == 2
+            and diff[1] == diff[0] + 1
+            and (typed[diff[0]], typed[diff[1]]) == (name[diff[1]], name[diff[0]])
+        )
+    shorter, longer = sorted((typed, name), key=len)
+    if len(longer) - len(shorter) != 1:
+        return False
+    return any(longer[:i] + longer[i + 1 :] == shorter for i in range(len(longer)))
+
+
+def _intended_matcher(key: str) -> str | None:
+    """The matcher a key that is not one was most likely meant to be, if any."""
+    stem = _stem(key)
+    if stem in _NEAR_MISSES:
+        return _NEAR_MISSES[stem]
+    # A typo the folding misses, `not_contian` or `mathces`, compared as typed and as a
+    # stem, so a plural on top of it (`contians`) is still one letter off.
+    typed = key.lower().replace("-", "_")
+    for name in _LONG_MATCHER_KEYS:
+        if _one_edit(typed, name) or _one_edit(stem, _stem(name)):
+            return name
+    return None
+
 
 def validate_expected(expected: Any, where: str) -> None:
     """Reject expected values whose matchers are malformed or ambiguous.
@@ -294,7 +332,7 @@ def validate_expected(expected: Any, where: str) -> None:
 
     if not known:
         for key in unknown:
-            intended = _NEAR_MISSES.get(_stem(key))
+            intended = _intended_matcher(key)
             if intended:
                 msg = (
                     f"{where}: unknown matcher '{key}' — did you mean '{intended}'? "

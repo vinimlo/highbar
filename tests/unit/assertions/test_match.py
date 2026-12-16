@@ -164,6 +164,43 @@ class TestValidateExpected:
         with pytest.raises(ValueError, match="did you mean 'contains'"):
             validate_expected({"product": {"contain": "coca"}}, "params")
 
+    @pytest.mark.parametrize(
+        ("key", "intended"),
+        [
+            ("not_contian", "not_contains"),  # two letters swapped
+            ("mathces", "matches"),
+            ("eqauls", "equals"),
+            ("contian", "contains"),
+            ("equls", "equals"),  # a letter missing
+            ("not_imatchs", "not_imatches"),
+            ("containss", "contains"),  # a letter too many
+            ("contsins", "contains"),  # a wrong letter, in a long name
+            ("len_let", "len_lte"),
+            ("Not-Contian", "not_contains"),
+        ],
+    )
+    def test_i27_rejects_a_matcher_one_letter_off(self, key: str, intended: str) -> None:
+        """A typo the case and plural folding missed was compared as a literal dict.
+
+        `{order_id: {not_contian: "1043"}}` passed `highbar validate`, then failed every
+        run with "params: expected {'order_id': {'not_contian': '1043'}}, got {'order_id':
+        '1042'}", on an agent that did exactly what the test meant to check.
+        """
+        with pytest.raises(
+            ValueError,
+            match=rf"params\.order_id: unknown matcher '{key}' — did you mean '{intended}'\?",
+        ):
+            validate_expected({"order_id": {key: "1043"}}, "params")
+
+    @pytest.mark.parametrize(
+        "key",
+        # One letter from a matcher, and ordinary names in an argument: `matches` is one
+        # wrong letter from `batches` and `matched`, `in` one letter short of `min`.
+        ["container", "batches", "patches", "matched", "matcher", "min", "id", "many"],
+    )
+    def test_i27_accepts_a_word_near_a_matcher(self, key: str) -> None:
+        validate_expected({"filter": {key: "x", "size": "L"}}, "params")
+
     def test_rejects_a_matcher_mixed_with_other_keys(self) -> None:
         with pytest.raises(ValueError, match="mixes matcher keys"):
             validate_expected({"product": {"contains": "coca", "size": "L"}}, "params")

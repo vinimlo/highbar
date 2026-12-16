@@ -20,6 +20,7 @@
 
 ### Fixed
 
+- A matcher name with a typo in a value of `params`, `result` or `returns`, such as `not_contian` or `mathces`, is refused by `highbar validate` with the name it meant. It used to pass validation and compare as a literal object, so the test failed on an agent that did the right thing. Case, hyphens and a plural were already caught; now so are two letters swapped, one missing or one too many, and a wrong letter in the long names. A short name (`in`, `lt`, `len`, `any`...) is still not checked this way.
 - A message to the agent stops at `agent.timeout` when the agent sends its status line and headers slowly, as HTTP hooks do since 0.2.0. httpx's timeout holds for each read, so an agent that sent a byte every 0.1 s kept a message of 1 s waiting for 12 s. A message cut this way is a timeout, as any other, and counts for `--max-errors`.
 
 ## 0.2.2
