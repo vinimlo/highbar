@@ -171,7 +171,7 @@ class TestValidateExpected:
             ("mathces", "matches"),
             ("eqauls", "equals"),
             ("contian", "contains"),
-            ("equls", "equals"),  # a letter missing
+            ("contans", "contains"),  # a letter missing, in a long name
             ("not_imatchs", "not_imatches"),
             ("containss", "contains"),  # a letter too many
             ("contsins", "contains"),  # a wrong letter, in a long name
@@ -195,8 +195,22 @@ class TestValidateExpected:
     @pytest.mark.parametrize(
         "key",
         # One letter from a matcher, and ordinary names in an argument: `matches` is one
-        # wrong letter from `batches` and `matched`, `in` one letter short of `min`.
-        ["container", "batches", "patches", "matched", "matcher", "min", "id", "many"],
+        # wrong letter from `batches` and `matched`, one extra from `matchers`, and its
+        # stem `match` one more than `math`; `quals` is one short of `equals`, `in` of `min`.
+        [
+            "container",
+            "batches",
+            "patches",
+            "matched",
+            "matcher",
+            "matchers",
+            "math",
+            "maths",
+            "quals",
+            "min",
+            "id",
+            "many",
+        ],
     )
     def test_i27_accepts_a_word_near_a_matcher(self, key: str) -> None:
         validate_expected({"filter": {key: "x", "size": "L"}}, "params")
