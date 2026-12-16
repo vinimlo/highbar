@@ -48,6 +48,7 @@ class TestMatcherValidation:
         [
             ('{id: {matches: "[0-9"}}', "invalid regex"),
             ('{product: {contain: "coca"}}', "did you mean 'contains'"),
+            ('{product: {not_contian: "zero"}}', "did you mean 'not_contains'"),  # I27
             ('{product: {contains: "coca", size: "L"}}', "mixes matcher keys"),
         ],
     )
