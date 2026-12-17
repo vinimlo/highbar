@@ -311,6 +311,47 @@ def _intended_matcher(key: str) -> str | None:
     return None
 
 
+# The parts matcher names are built from (I56): `not_` and then `len_` or `i` before a
+# base, `_all` or `_any` after it. A key built the same way that is not a matcher,
+# `not_equals`, `len_gte`, `contains_any`, was compared as a literal dict.
+_NEGATION = "not_"
+_MODIFIERS = ("len_", "i")
+_SUFFIXES = ("_all", "_any")
+
+
+def _strip_affixes(name: str) -> str:
+    name = name.removeprefix(_NEGATION)
+    for modifier in _MODIFIERS:
+        # `in` starts with an `i` that is not one: the rest has to be a name too.
+        if name.startswith(modifier) and name[len(modifier) :] in MATCHER_KEYS:
+            name = name[len(modifier) :]
+    for suffix in _SUFFIXES:
+        if name.endswith(suffix) and name[: -len(suffix)] in MATCHER_KEYS:
+            name = name[: -len(suffix)]
+    return name
+
+
+_BASES = frozenset(_strip_affixes(key) for key in MATCHER_KEYS)
+# A dropped plural (`not_equal`) counts only at the end of a key: `match_all` is an
+# Elasticsearch query, not `matches_all`.
+_FINAL_BASES = _BASES | {_stem(base) for base in _BASES}
+
+
+def _is_base(rest: str) -> bool:
+    for suffix in _SUFFIXES:
+        if rest.endswith(suffix) and rest[: -len(suffix)] in _BASES:
+            return True
+    return rest in _FINAL_BASES
+
+
+def _built_like_a_matcher(key: str) -> bool:
+    """Whether a key that is not a matcher is made of the parts of matcher names."""
+    rest = key.lower().replace("-", "_").removeprefix(_NEGATION)
+    return _is_base(rest) or any(
+        rest.startswith(modifier) and _is_base(rest[len(modifier) :]) for modifier in _MODIFIERS
+    )
+
+
 def validate_expected(expected: Any, where: str) -> None:
     """Reject expected values whose matchers are malformed or ambiguous.
 
@@ -340,6 +381,13 @@ def validate_expected(expected: Any, where: str) -> None:
             if intended:
                 msg = (
                     f"{where}: unknown matcher '{key}' — did you mean '{intended}'? "
+                    "For a literal dict with this key, wrap it as {equals: {...}}"
+                )
+                raise ValueError(msg)
+            if _built_like_a_matcher(key):
+                msg = (
+                    f"{where}: unknown matcher '{key}' — highbar has no matcher by that name "
+                    f"(the matchers are {', '.join(sorted(MATCHER_KEYS))}). "
                     "For a literal dict with this key, wrap it as {equals: {...}}"
                 )
                 raise ValueError(msg)

@@ -55,6 +55,8 @@ An empty text in a matcher (`contains: ""`, `matches: ""`) is refused when the s
 
 A typo in a matcher's name (`not_contian`, `mathces`, `contans`) is refused when the spec loads, with the name it most likely meant. Read as written, it would be an object with that key, and the test would fail on an agent that did the right thing. Two letters swapped count in any name; a letter missing, extra or wrong counts only in the names of 8 letters or more, because in the shorter ones it makes ordinary keys (`math` from `match`, `id` from `in`), and those still compare as written. For an object that really has a key the check refuses, write `{equals: {...}}`.
 
+A name made of the parts of real matchers that is not one (`not_equals`, `not_in`, `len_gte`, `contains_any`) is refused the same way, with the list of the matchers there are: `not_` comes only before `contains` and `matches` and their `i` forms, `len_` only before `lte`, and `_all` only after `contains`. A key counts when it is `not_`, then `len_` or `i`, then the base of a matcher, then `_all` or `_any`; names that only start or end like one (`not_before`, `match_all`, `in_stock`) still compare as written.
+
 Bounds and lengths hold only on what they measure. A bound fails on anything that is not a number, a numeric string (`"3"`) and `true` included, and a length fails on anything that is not a list, a string included: a value of the wrong type is a defect the bound is there to catch. Two conditions make a range:
 
 ```yaml test
