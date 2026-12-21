@@ -126,6 +126,12 @@ class JsonReport:
 
     def _body(self, *, exit_code: int | None, complete: bool) -> dict[str, Any]:
         usages = [u for summary in self._summaries for test in summary.tests for u in test.usages]
+        stopped: dict[str, Any] | None = None
+        if self._stopped is not None:
+            # The tests it stopped in the middle of are no result, and in no total; what
+            # they read was still spent (I19).
+            unfinished = [u for summary in self._summaries for u in summary.unfinished]
+            stopped = {**self._stopped, "unfinished_totals": _usage_totals(add_up(unfinished))}
         return {
             "schema_version": SCHEMA_VERSION,
             "highbar_version": self._version,
@@ -133,7 +139,7 @@ class JsonReport:
             "duration_ms": (time.time() - self._started) * 1000,
             "exit_code": exit_code,
             "complete": complete,
-            "stopped": self._stopped,
+            "stopped": stopped,
             "selection": self._selection,
             "git_sha": self._git_sha,
             "summary": _totals(self._summaries),

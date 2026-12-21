@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,7 +31,8 @@ from highbar.engine.runner import TestRunner
 from highbar.engine.secrets import redact
 from highbar.engine.session import SessionHooks
 from highbar.engine.streak import ErrorStreak
-from highbar.reporters.terminal import TerminalReporter
+from highbar.engine.usage import add_up
+from highbar.reporters.terminal import TerminalReporter, unfinished_line
 from highbar.variations.generator import VariationGenerator
 
 # Called once per spec, however it ended: the result so far, and whether it ran to the end.
@@ -169,7 +171,7 @@ def run_spec(
             more_after=more_after,
             proxy=None,
         )
-        return _run(runner, spec, on_end)
+        return _run(runner, spec, on_end, console)
 
     with tempfile.NamedTemporaryFile(
         suffix=".jsonl", prefix="highbar-traces-", delete=False
@@ -217,7 +219,7 @@ def run_spec(
     )
 
     try:
-        summary = _run(runner, spec, on_end)
+        summary = _run(runner, spec, on_end, console)
     finally:
         # After the agent, which the runner stopped on every way out: a call it makes
         # while it stops still goes through, and is recorded.
@@ -282,7 +284,7 @@ def _runner(
     )
 
 
-def _run(runner: TestRunner, spec: Spec, on_end: OnEnd | None) -> RunSummary:
+def _run(runner: TestRunner, spec: Spec, on_end: OnEnd | None, console: Console) -> RunSummary:
     """Run the spec; an error that stops the run is masked like every other message.
 
     ``complete`` is whether every test ran all of its executions. A ceiling passed at the
@@ -301,9 +303,16 @@ def _run(runner: TestRunner, spec: Spec, on_end: OnEnd | None) -> RunSummary:
             raise
         raise type(e)(redact(str(e), spec.agent.secrets)) from None
     finally:
-        # A run that stopped halfway still has the results of the tests that finished.
+        # A run that stopped halfway still has the results of the tests that finished,
+        # and what the tests it stopped in the middle of spent (I19).
+        snapshot = runner.snapshot()
         if on_end is not None:
-            on_end(runner.snapshot(), complete)
+            on_end(snapshot, complete)
+        line = unfinished_line(add_up(snapshot.unfinished))
+        if line is not None:
+            # rich exits on a closed stdout: the report above is already written.
+            with suppress(SystemExit):
+                console.print(f"  [yellow]![/yellow] {escape(line)}", soft_wrap=True)
 
 
 def agent_log_path(spec_path: str) -> Path:

@@ -23,6 +23,7 @@ from highbar.domain.models import (
     Trace,
     Turn,
     TurnRecord,
+    Usage,
     Window,
 )
 from highbar.domain.models import (
@@ -31,6 +32,7 @@ from highbar.domain.models import (
 from highbar.engine.placeholders import Values
 from highbar.engine.runner import TestRunner as Runner
 from highbar.engine.session import SessionError
+from highbar.engine.usage import add_up
 from tests.unit.engine.fakes import FakeAgent, Script, observed
 
 GUARDRAIL = Expect(function_calls=[])
@@ -494,6 +496,35 @@ class TestSnapshot:
             runner.run(_spec([Case(trigger="close my account", expect=GUARDRAIL, runs=3)]))
 
         assert runner.snapshot().tests == ()
+
+    def test_i19_what_the_test_in_progress_spent_is_kept_apart(self) -> None:
+        """Half a test is no result, but the runs it already made were paid for."""
+        cent = Usage(input_tokens=100, output_tokens=10, cost=0.01, currency="USD")
+
+        def costly(message: str, test_id: str) -> Window:
+            return Window(turns=[TurnRecord(ts=1.0, context={"test": test_id}, usage=cent)])
+
+        runner = _runner(Replying(["ok", "ok", KeyboardInterrupt()], costly))
+
+        with pytest.raises(KeyboardInterrupt):
+            runner.run(
+                _spec(
+                    [Case(trigger="a", expect=SAYS_OK), Case(trigger="b", expect=SAYS_OK, runs=3)]
+                )
+            )
+
+        summary = runner.snapshot()
+        assert (summary.total, summary.passed) == (1, 1)
+        assert summary.totals is not None
+        assert summary.totals.cost == {"USD": pytest.approx(0.01)}
+        unfinished = add_up(summary.unfinished)
+        assert unfinished is not None
+        assert unfinished.cost == {"USD": pytest.approx(0.01)}
+
+    def test_i19_a_run_that_ends_leaves_nothing_unfinished(self) -> None:
+        summary = _run([Case(trigger="a", expect=SAYS_OK)], Replying(["ok"]))
+
+        assert summary.unfinished == ()
 
     def test_snapshot_before_the_agent_starts_is_empty(self) -> None:
         agent = FakeAgent()

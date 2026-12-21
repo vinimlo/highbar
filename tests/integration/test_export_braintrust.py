@@ -377,7 +377,11 @@ class TestStoppedRuns:
         assert "repeated_errors" in result.output
         metadata = fake.to("/v1/experiment")[0].body["metadata"]
         assert metadata["complete"] is False
-        assert metadata["stopped"] == {"reason": self.STOP[0], "message": self.STOP[1]}
+        assert metadata["stopped"] == {
+            "reason": self.STOP[0],
+            "message": self.STOP[1],
+            "unfinished_totals": None,
+        }
         assert metadata["exit_code"] == 4
         assert fake.inserted
         assert all(e["metadata"]["run_complete"] is False for e in fake.inserted)

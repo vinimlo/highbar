@@ -52,7 +52,11 @@
                 "crashed"
               ]
             },
-            "message": { "type": "string" }
+            "message": { "type": "string" },
+            "unfinished_totals": {
+              "description": "The usage the turns of the tests the run stopped in the middle of had read, added up. Those tests are no result, so it is in no other total. A turn still waiting for its record when the run stopped counts as one with no usage, and makes it incomplete. null: no such test had a turn that reported usage.",
+              "$ref": "#/$defs/totals"
+            }
           }
         }
       ]
