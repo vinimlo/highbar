@@ -215,6 +215,88 @@ class TestValidateExpected:
     def test_i27_accepts_a_word_near_a_matcher(self, key: str) -> None:
         validate_expected({"filter": {key: "x", "size": "L"}}, "params")
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "len_gte",  # `len_` with a bound it does not have
+            "len_gt",
+            "len_lt",
+            "not_equals",  # `not_` before a name that has no negative
+            "not_in",
+            "not_lt",
+            "not_any",
+            "not_all",
+            "not_len",
+            "not_equal",  # and a plural dropped on top
+            "iequals",  # `i` before a name that has no case-blind form
+            "contains_any",  # `_any` and `_all` after a name that has neither
+            "matches_all",
+            "equals_any",
+            "in_any",
+            "icontains_any",
+            "not_contains_all",
+            "Not-Equals",
+            "len-gte",
+        ],
+    )
+    def test_i56_rejects_a_matcher_name_that_does_not_exist(self, key: str) -> None:
+        """A name made of the parts of real matchers was compared as a literal dict.
+
+        `{order_id: {not_equals: "9999"}}` passed `highbar validate`, then failed every
+        run with "params: expected {'order_id': {'not_equals': '9999'}}, got {'order_id':
+        '1042'}", on an agent that did exactly what the test meant to check.
+        """
+        with pytest.raises(
+            ValueError,
+            match=(
+                rf"params\.order_id: unknown matcher '{key}' — highbar has no matcher by "
+                r"that name \(the matchers are all, any, contains, .*, not_matches\)\. "
+                r"For a literal dict with this key, wrap it as \{equals: \{\.\.\.\}\}$"
+            ),
+        ):
+            validate_expected({"order_id": {key: "9999"}}, "params")
+
+    def test_i56_rejects_it_beside_ordinary_keys(self) -> None:
+        with pytest.raises(ValueError, match="unknown matcher 'not_in'"):
+            validate_expected({"filter": {"not_in": ["a"], "size": "L"}}, "params")
+
+    def test_i56_rejects_it_inside_an_item_matcher(self) -> None:
+        with pytest.raises(
+            ValueError, match=r"params\.docs\.any\.chunks: unknown matcher 'len_gte'"
+        ):
+            validate_expected({"docs": {"any": {"chunks": {"len_gte": 1}}}}, "params")
+
+    @pytest.mark.parametrize(
+        "key",
+        # Argument names that start or end like a matcher and are not built from one:
+        # `match_all` is an Elasticsearch query, `not_before` a time bound.
+        [
+            "not_before",
+            "not_after",
+            "match_all",
+            "match_any",
+            "in_stock",
+            "any_of",
+            "all_of",
+            "index",
+            "items",
+            "intent",
+            "length",
+            "len_max",
+            "contains_text",
+            "notes",
+        ],
+    )
+    def test_i56_accepts_a_word_made_like_a_matcher(self, key: str) -> None:
+        validate_expected({"filter": {key: "x", "size": "L"}}, "params")
+        validate_expected({"filter": {key: "x"}}, "params")
+
+    def test_i56_a_literal_with_such_a_key_is_wrapped_in_equals(self) -> None:
+        literal = {"equals": {"not_equals": "9999"}}
+        validate_expected({"order_id": literal}, "params")
+        assert subset_match({"order_id": literal}, {"order_id": {"not_equals": "9999"}})
+        assert not subset_match({"order_id": literal}, {"order_id": "1042"})
+
     def test_rejects_a_matcher_mixed_with_other_keys(self) -> None:
         with pytest.raises(ValueError, match="mixes matcher keys"):
             validate_expected({"product": {"contains": "coca", "size": "L"}}, "params")
