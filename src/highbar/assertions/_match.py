@@ -268,6 +268,13 @@ def _stem(key: str) -> str:
 # so without this check it would silently be compared as a literal.
 _NEAR_MISSES = {_stem(key): key for key in MATCHER_KEYS}
 
+# The keys the fold reaches that are words, written as a word is (I57): `{query: {match:
+# ...}}` is Elasticsearch's most common query, and a camera has a `lens`. They are
+# compared as written. The fold reaches 35 keys in lower case (test_match.py lists them);
+# the others, `matchs`, `gts`, `not_match`, `Match`, are no word and are still refused.
+# `contain` is a word too, but it is also one letter from `contains`, which I27 counts.
+_WORDS = frozenset({"contain", "equal", "lens", "match"})
+
 # The names a typo is checked against (I27). The short ones (in, lt, gt, lte, gte, len,
 # any, all) are left out: one letter from them are ordinary argument names (id, min, many).
 _LONG_MATCHER_KEYS = sorted(key for key in MATCHER_KEYS if len(key) > 3)
@@ -300,7 +307,7 @@ def _one_edit(typed: str, name: str) -> bool:
 def _intended_matcher(key: str) -> str | None:
     """The matcher a key that is not one was most likely meant to be, if any."""
     stem = _stem(key)
-    if stem in _NEAR_MISSES:
+    if stem in _NEAR_MISSES and key not in _WORDS:
         return _NEAR_MISSES[stem]
     # A typo the folding misses, `not_contian` or `mathces`, compared as typed and as a
     # stem, so a plural on top of it (`contians`) is still one letter off.
@@ -346,6 +353,8 @@ def _is_base(rest: str) -> bool:
 
 def _built_like_a_matcher(key: str) -> bool:
     """Whether a key that is not a matcher is made of the parts of matcher names."""
+    if key in _WORDS:  # A dropped plural alone, `match` or `equal`, is a word.
+        return False
     rest = key.lower().replace("-", "_").removeprefix(_NEGATION)
     return _is_base(rest) or any(
         rest.startswith(modifier) and _is_base(rest[len(modifier) :]) for modifier in _MODIFIERS

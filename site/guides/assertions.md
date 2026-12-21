@@ -57,6 +57,8 @@ A typo in a matcher's name (`not_contian`, `mathces`, `contans`) is refused when
 
 A name made of the parts of real matchers that is not one (`not_equals`, `not_in`, `len_gte`, `contains_any`) is refused the same way, with the list of the matchers there are: `not_` comes only before `contains` and `matches` and their `i` forms, `len_` only before `lte`, and `_all` only after `contains`. A key counts when it is `not_`, then `len_` or `i`, then the base of a matcher, then `_all` or `_any`; names that only start or end like one (`not_before`, `match_all`, `in_stock`) still compare as written.
 
+A plural dropped or added (`matchs`, `contain`, `gts`, `not_match`) is a typo too, except where it makes a word written in lower case: `match`, `equal` and `lens` compare as written, so `query: {match: {title: coca}}`, the Elasticsearch query, is an object with a `match` key. `contain`, a word too, is still refused, as one letter from `contains`.
+
 Bounds and lengths hold only on what they measure. A bound fails on anything that is not a number, a numeric string (`"3"`) and `true` included, and a length fails on anything that is not a list, a string included: a value of the wrong type is a defect the bound is there to catch. Two conditions make a range:
 
 ```yaml test
