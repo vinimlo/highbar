@@ -49,6 +49,24 @@ def _usage_parts(totals: UsageTotals) -> list[str]:
     return parts
 
 
+def unfinished_line(totals: UsageTotals | None) -> str | None:
+    """What the tests a run stopped in the middle of had spent, or None when nothing known.
+
+    They are no result, so the cost is in no total: without this line, money spent on
+    them shows nowhere in the terminal (I19). ``incomplete`` as in the summary line: part
+    of the sum is unknown, such as a turn whose record the run stopped before reading.
+    """
+    costs = sorted((currency, cost) for currency, cost in (totals.cost if totals else {}).items())
+    if not any(cost > 0 for _, cost in costs):
+        return None
+    assert totals is not None
+    spent = " + ".join(f"{amount(cost)} {currency}" for currency, cost in costs)
+    partial = "" if totals.complete else " (incomplete)"
+    return (
+        f"Tests still running had spent {spent}{partial}, in no total because they did not finish."
+    )
+
+
 def format_summary(summary: RunSummary, *, styled: bool = False) -> str:
     """``N passed | N failed | N error | N variations | 1.23s``, without zero counts.
 

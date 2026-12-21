@@ -778,6 +778,9 @@ class RunSummary:
 
     ``untagged_cost`` is what an agent highbar started spent, per currency, in `turn`
     records with no test context: in no total, and counted by the cost ceiling.
+
+    ``unfinished`` is the usage of every turn of the tests the run stopped in the middle
+    of, one per turn: they are no result, so in no total, but what they read was spent.
     """
 
     total: int
@@ -795,3 +798,4 @@ class RunSummary:
     stop_reason: str | None = None
     # The least of the tests' watched_ms: how long every call they forbid was watched for
     watched_ms: float | None = None
+    unfinished: tuple[Usage | None, ...] = ()

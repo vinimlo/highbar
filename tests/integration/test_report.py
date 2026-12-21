@@ -21,6 +21,7 @@ import jsonschema
 import pytest
 
 from highbar.adapters.ports import accepts_connections
+from highbar.engine.usage import amount
 from tests.unit.reporters.test_json_report import _closed, _schema
 
 SERVER = Path(__file__).resolve().parents[1] / "fixtures" / "server.py"
@@ -591,6 +592,56 @@ def test_c1_ctrl_c_keeps_a_late_failure_highbar_already_read(project: _Project) 
     assert (test["id"], test["status"]) == ("S/guardrail", "failed")
     assert "refund" in test["errors"][0]
     assert (data["summary"]["passed"], data["summary"]["failed"]) == (0, 1)
+
+
+@pytest.mark.timeout(40)
+def test_i19_interrupted_run_reports_the_cost_in_flight(project: _Project) -> None:
+    """A test stopped halfway is no result, but what its runs already spent was spent."""
+    port = _free_port()
+    traces = project.root / "traces.jsonl"
+    traces.touch()
+    server = subprocess.Popen(
+        [sys.executable, str(SERVER), "--port", str(port), "--slow-chat", "0.5", "--cost", "0.01"],
+        env={**os.environ, "HIGHBAR_TRACES_URL": str(traces)},
+    )
+    spec = project.root / "attached.highbar.yaml"
+    spec.write_text(
+        f'agent:\n  endpoint: "http://127.0.0.1:{port}/chat"\n'
+        f'  health: "http://127.0.0.1:{port}/health"\n'
+        f'  traces: "{traces}"\n  settle_time: 50\n'
+        "suites:\n  - name: S\n    tests:\n"
+        f"      - {{name: first, trigger: a, expect: {{{PASSES}}}}}\n"
+        f"      - {{name: second, trigger: b, runs: 4, expect: {{{PASSES}}}}}\n",
+        encoding="utf-8",
+    )
+
+    try:
+        assert _wait_until(lambda: accepts_connections("127.0.0.1", port), 10)
+        cli = _start(project, spec.name)
+        # A third turn: the second test's first run was read, and its next one is on its way.
+        assert _wait_until(lambda: _turns_written(traces) >= 3, 15)
+        cli.send_signal(signal.SIGINT)
+        output, _ = cli.communicate(timeout=15)
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+    assert cli.returncode == 130, output
+    data = project.data()
+    jsonschema.validate(data, _schema())
+    # The half test stays out of the results and their totals.
+    assert [test["id"] for test in data["specs"][0]["tests"]] == ["S/first"]
+    assert data["totals"]["cost"] == {"USD": pytest.approx(0.01)}
+    # What it already spent is in the report, apart.
+    # At least the run that was read; how many more depends on where the signal landed.
+    unfinished = data["stopped"]["unfinished_totals"]
+    spent = unfinished["cost"]["USD"]
+    assert spent >= 0.01 - 1e-9
+    # Nothing counted twice, and nothing the agent did not write.
+    assert data["totals"]["cost"]["USD"] + spent <= 0.01 * _turns_written(traces) + 1e-9
+    # A turn in flight when the signal came was never read: incomplete, not zero.
+    partial = "" if unfinished["complete"] else " (incomplete)"
+    assert f"Tests still running had spent {amount(spent)} USD{partial}, in no total" in output
 
 
 @pytest.mark.timeout(40)

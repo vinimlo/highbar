@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from rich.console import Console
 
 from highbar.adapters.file_collector import FileTraceCollector, TraceFormatError
 from highbar.adapters.http_client import AgentResponseError
@@ -2016,7 +2017,9 @@ class TestComplete:
         )
         ends: list[bool] = []
         runner = _runner(agent, max_cost=max_cost)
-        summary = run_to_the_end(runner, spec, lambda _, complete: ends.append(complete))
+        summary = run_to_the_end(
+            runner, spec, lambda _, complete: ends.append(complete), Console(quiet=True)
+        )
         return summary, ends[-1]
 
     def test_hb32_a_ceiling_passed_by_the_read_after_the_last_test(self) -> None:

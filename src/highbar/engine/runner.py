@@ -1141,11 +1141,19 @@ class TestRunner:
 
         Every status comes from the tests' gates, never from what went to the reporter:
         a late call changes a test after ``on_test_result`` (D13). A test still running
-        is left out: half a test is not a result. A test that repeated errors stopped
-        halfway is in, as an error with the executions it had (HB-34).
+        is left out: half a test is not a result. What its turns read was still spent,
+        and goes in ``unfinished``, apart from every total. A test that repeated errors
+        stopped halfway is in, as an error with the executions it had (HB-34).
         """
         # A copy first: with --jobs, a worker can tell a test while a signal's way out reads.
         reported = list(self._reported.items())
+        told = {index for index, _ in reported}
+        unfinished = tuple(
+            self._masked_usage(turn.usage)
+            for execution in list(self._executions)
+            if execution.test_index not in told
+            for turn in execution.turns
+        )
         tests = tuple(self._outcome(index, seen) for index, seen in reported)
         statuses = [test.status for test in tests]
         return RunSummary(
@@ -1162,6 +1170,7 @@ class TestRunner:
             stopped=self._mask(self._stopped),
             untagged_cost=_cost_of(self._masked_parts(stray) for stray in self._strays),
             stop_reason=self._stop_reason,
+            unfinished=unfinished,
             watched_ms=min(
                 (test.watched_ms for test in tests if test.watched_ms is not None), default=None
             ),

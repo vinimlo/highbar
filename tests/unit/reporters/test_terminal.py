@@ -9,7 +9,7 @@ from rich.console import Console
 from highbar.domain.models import RunSummary, Status, Usage
 from highbar.domain.models import TestResult as Result
 from highbar.engine.usage import add_up
-from highbar.reporters.terminal import TerminalReporter, format_summary
+from highbar.reporters.terminal import TerminalReporter, format_summary, unfinished_line
 
 
 @pytest.fixture
@@ -141,6 +141,38 @@ class TestUsage:
         reporter.on_run_end(_with(usage))
 
         assert "1.0 [red]" in capsys.readouterr().out
+
+
+class TestUnfinished:
+    def test_i19_no_known_cost_says_nothing(self) -> None:
+        assert unfinished_line(None) is None
+        assert unfinished_line(add_up([Usage(input_tokens=5, output_tokens=1)])) is None
+        assert unfinished_line(add_up([Usage(cost=0.0, currency="USD")])) is None
+
+    def test_i19_the_cost_in_one_line(self) -> None:
+        cent = Usage(input_tokens=100, output_tokens=10, cost=0.01, currency="USD")
+
+        assert unfinished_line(add_up([cent, cent])) == (
+            "Tests still running had spent 0.02 USD, in no total because they did not finish."
+        )
+
+    def test_i19_a_turn_with_no_usage_makes_it_incomplete(self) -> None:
+        cent = Usage(input_tokens=100, output_tokens=10, cost=0.01, currency="USD")
+
+        line = unfinished_line(add_up([cent, None]))
+
+        assert line == (
+            "Tests still running had spent 0.01 USD (incomplete), in no total because they "
+            "did not finish."
+        )
+
+    def test_i19_each_currency_on_its_own(self) -> None:
+        euro, cent = Usage(cost=1.5, currency="EUR"), Usage(cost=0.01, currency="USD")
+
+        line = unfinished_line(add_up([euro, cent]))
+
+        assert line is not None
+        assert "had spent 1.5 EUR + 0.01 USD (incomplete)," in line
 
 
 class _Writes:
