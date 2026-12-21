@@ -53,6 +53,8 @@ A value that has no text form (an object, a list) never satisfies a negative mat
 
 An empty text in a matcher (`contains: ""`, `matches: ""`) is refused when the spec loads: `""` is in every text, so it checks nothing. To compare with an empty text, write `{equals: ""}`. An empty object is a check: `options: {}` says that `options` is there and is an object, whatever it holds; `{equals: {}}` says it is an empty one.
 
+A typo in a matcher's name (`not_contian`, `mathces`, `contans`) is refused when the spec loads, with the name it most likely meant. Read as written, it would be an object with that key, and the test would fail on an agent that did the right thing. Two letters swapped count in any name; a letter missing, extra or wrong counts only in the names of 8 letters or more, because in the shorter ones it makes ordinary keys (`math` from `match`, `id` from `in`), and those still compare as written. For an object that really has a key the check refuses, write `{equals: {...}}`.
+
 Bounds and lengths hold only on what they measure. A bound fails on anything that is not a number, a numeric string (`"3"`) and `true` included, and a length fails on anything that is not a list, a string included: a value of the wrong type is a defect the bound is there to catch. Two conditions make a range:
 
 ```yaml test
