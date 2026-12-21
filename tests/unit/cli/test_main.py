@@ -505,7 +505,11 @@ class TestMaxErrors:
         assert "5 executions in a row failed with HTTP 500" in output
         assert "(last: 'me mostra o [cardápio]')" in output
         assert data["exit_code"] == 4
-        assert data["stopped"] == {"reason": "repeated_errors", "message": self.STOP}
+        assert data["stopped"] == {
+            "reason": "repeated_errors",
+            "message": self.STOP,
+            "unfinished_totals": None,
+        }
         assert data["complete"] is False
 
     def test_hb34_ac10_a_ceiling_still_exits_3_and_the_specs_left_do_not_run(
@@ -674,7 +678,11 @@ class TestReportOption:
         data = json.loads(report.read_text(encoding="utf-8"))
         assert data["exit_code"] == 1
         assert data["complete"] is False
-        assert data["stopped"] == {"reason": "crashed", "message": "RuntimeError: boom"}
+        assert data["stopped"] == {
+            "reason": "crashed",
+            "message": "RuntimeError: boom",
+            "unfinished_totals": None,
+        }
 
     def test_final_write_failure_exits_2(self, project: Path) -> None:
         """A green run without the file the CI counts on is not a 0."""

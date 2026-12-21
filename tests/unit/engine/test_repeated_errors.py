@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from rich.console import Console
 
 from highbar.adapters.http_client import AgentResponseError, InfraCause
 from highbar.assertions.function_calls import FunctionCallsAssertion
@@ -146,7 +147,9 @@ def _test(name: str = "t", runs: int = 10, **fields: Any) -> Case:
 def _ended(tests: list[Case], agent: FakeAgent) -> tuple[RunSummary, bool]:
     """The summary, and whether the spec ran to its end, as the report is told."""
     ends: list[bool] = []
-    summary = run_to_the_end(_runner(agent), _spec(*tests), lambda _, done: ends.append(done))
+    summary = run_to_the_end(
+        _runner(agent), _spec(*tests), lambda _, done: ends.append(done), Console(quiet=True)
+    )
     return summary, ends[-1]
 
 

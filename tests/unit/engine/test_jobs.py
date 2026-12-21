@@ -50,6 +50,7 @@ from highbar.domain.models import Test as Case
 from highbar.engine.placeholders import Values
 from highbar.engine.runner import TestRunner as Runner
 from highbar.engine.session import SessionContext, SessionHooks
+from highbar.engine.usage import add_up
 from tests.unit.engine.test_run_hooks import _RunHooks
 
 ENDPOINT = "http://127.0.0.1:1/chat"
@@ -470,6 +471,26 @@ class TestStops:
             "all, 0.55 USD over the ceiling; raise the ceiling to run the rest"
         )
         assert [test.name for test in summary.tests] == ["t1", "t2", "t3"]
+
+    def test_i19_a_ceiling_leaves_no_cost_outside_the_result(self) -> None:
+        """What --max-cost counted is in the totals or in ``unfinished``: none of it is lost."""
+        usage = Usage(cost=0.25, currency="USD")
+
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            time.sleep(0.05 if message == "t1" else 0.4)
+            agent.write(_turn(test_id, usage))
+
+        runner = _runner(_Agent(script), jobs=3, max_cost=0.2)
+        summary = runner.run(
+            _spec(*(Case(trigger=f"t{i}", expect=SAYS_OK, runs=2) for i in range(1, 5)))
+        )
+
+        assert summary.stop_reason == BUDGET_EXCEEDED
+        reported = [u for test in summary.tests for u in test.usages]
+        shown = add_up([*reported, *summary.unfinished])
+        assert shown is not None
+        counted = runner._costs()  # pyright: ignore[reportPrivateUsage]
+        assert shown.cost == {"USD": pytest.approx(counted["USD"])}
 
     def test_hb8_max_cost_with_no_test_left_to_start_does_not_ask_to_run_the_rest(
         self,
