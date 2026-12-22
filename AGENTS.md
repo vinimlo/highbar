@@ -71,6 +71,10 @@ tests/
 └── fixtures/server.py     # a stand-in agent with switches for each failure mode
 ```
 
+## Before calling a behavior a defect
+
+- Search `site/guides`, `site/reference/cli.md` and the CHANGELOG for it, with the user's words and their synonyms, and run the existing commands on the case. If it is documented, what is left is a design choice for the maintainer, not a defect.
+
 ## One suite per machine
 
 - `examples/trace-contract/agent.py` listens on the fixed port 8733, so two suites at once on the same machine fail `tests/integration/test_contract_only.py`. Run one at a time, and run it alone before calling that failure a regression.
