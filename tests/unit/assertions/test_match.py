@@ -6,7 +6,6 @@ import pytest
 
 from highbar.assertions._match import (
     _NEAR_MISSES,
-    _WORDS,
     MATCHER_KEYS,
     _stem,
     subset_match,
@@ -140,11 +139,13 @@ class TestLiteralsAreUnchanged:
         assert not subset_match({"opts": {"size": "L"}}, {"opts": "L"})
 
 
-# Every key the plural fold reaches that is no word, with the matcher it was meant to be
+# Every key the plural fold reaches and refuses, with the matcher it was meant to be
 # (I57). test_i57_the_list_is_every_key_the_fold_reaches keeps it whole.
 _PLURAL_SLIPS = [
     ("matchs", "matches"),
+    ("equal", "equals"),  # a word, but `equals` takes any value: it could be a slip
     ("equales", "equals"),
+    ("contain", "contains"),  # a word, but also one letter from `contains` (I27)
     ("containes", "contains"),
     ("lenes", "len"),
     ("ins", "in"),
@@ -341,15 +342,68 @@ class TestValidateExpected:
         assert subset_match({"order_id": literal}, {"order_id": {"not_equals": "9999"}})
         assert not subset_match({"order_id": literal}, {"order_id": "1042"})
 
-    @pytest.mark.parametrize("key", ["match", "equal", "lens"])
-    def test_i57_accepts_a_word_the_plural_fold_reaches(self, key: str) -> None:
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("match", {"title": "coca"}),
+            ("match", {}),
+            ("match", ["coca", "pepsi"]),
+            ("match", {"contains": "coca"}),
+            ("lens", "50mm"),
+            ("lens", None),
+            ("lens", True),
+            ("lens", 1.8),
+            ("lens", -1),
+            ("lens", {"contains": "50"}),
+        ],
+    )
+    def test_i57_accepts_a_word_with_a_value_its_matcher_is_never_given(
+        self, key: str, value: object
+    ) -> None:
         """Dropping or adding a plural to a matcher name makes these words.
 
         `{query: {match: {title: "x"}}}` failed `highbar validate` with "did you mean
         'matches'?", and `{camera: {lens: "50mm"}}` with "did you mean 'len'?".
         """
-        validate_expected({"filter": {key: "x"}}, "params")
-        validate_expected({"filter": {key: "x", "size": "L"}}, "params")
+        validate_expected({"filter": {key: value}}, "params")
+        validate_expected({"filter": {key: value, "size": "L"}}, "params")
+
+    @pytest.mark.parametrize(
+        ("key", "value", "intended"),
+        [
+            ("match", "^coca", "matches"),
+            ("match", "", "matches"),
+            ("match", 1042, "matches"),
+            ("match", 10.5, "matches"),
+            ("match", True, "matches"),
+            ("match", None, "matches"),
+            ("lens", 3, "len"),
+            ("lens", 0, "len"),
+            ("equal", "1042", "equals"),  # `equals` takes any value, an object too
+            ("equal", {"id": "1042"}, "equals"),
+            ("equal", True, "equals"),
+            ("contain", {"id": "1042"}, "contains"),
+        ],
+    )
+    def test_i57_refuses_a_word_with_a_value_its_matcher_could_be_given(
+        self, key: str, value: object, intended: str
+    ) -> None:
+        """`{title: {match: "^coca"}}` read as an object fails an agent that did right."""
+        for keys in ({key: value}, {key: value, "size": "L"}):
+            with pytest.raises(ValueError, match=rf"'{key}' — did you mean '{intended}'\?"):
+                validate_expected({"title": keys}, "params")
+
+    def test_i57_the_value_under_a_word_is_still_checked(self) -> None:
+        with pytest.raises(ValueError, match=r"params\.query\.match\.title: unknown matcher"):
+            validate_expected({"query": {"match": {"title": {"matchs": "^c"}}}}, "params")
+        with pytest.raises(ValueError, match=r"params\.query\.match\.title: invalid regex"):
+            validate_expected({"query": {"match": {"title": {"matches": "[0-9"}}}}, "params")
+
+    def test_i57_a_refused_word_is_wrapped_in_equals(self) -> None:
+        literal = {"equals": {"match": True}}
+        validate_expected({"filter": literal}, "params")
+        assert subset_match({"filter": literal}, {"filter": {"match": True}})
+        assert not subset_match({"filter": literal}, {"filter": {"match": False}})
 
     def test_i57_the_elasticsearch_match_query_is_compared_as_written(self) -> None:
         expected = {"query": {"match": {"title": "coca"}}}
@@ -366,13 +420,9 @@ class TestValidateExpected:
             ("Match", "matches"),
             ("EQUAL", "equals"),
             ("Lens", "len"),
-            # A word, but also one letter from `contains`, which I27 counts.
-            ("contain", "contains"),
         ],
     )
-    def test_i57_a_plural_slip_that_is_not_a_word_is_still_refused(
-        self, key: str, intended: str
-    ) -> None:
+    def test_i57_a_plural_slip_is_still_refused(self, key: str, intended: str) -> None:
         with pytest.raises(
             ValueError,
             match=rf"params\.order_id: unknown matcher '{key}' — did you mean '{intended}'\?",
@@ -387,7 +437,7 @@ class TestValidateExpected:
             for typed in (_stem(key), _stem(key) + "s", _stem(key) + "es")
             if typed not in MATCHER_KEYS and _stem(typed) in _NEAR_MISSES
         }
-        assert reached == {key for key, _ in _PLURAL_SLIPS} | _WORDS
+        assert reached == {key for key, _ in _PLURAL_SLIPS} | {"match", "lens"}
         assert len(reached) == 35
 
     @pytest.mark.parametrize("key", ["not_equal", "iequal"])

@@ -48,8 +48,9 @@ class TestMatcherValidation:
         [
             '{query: {match: {title: "coca"}}}',
             '{query: {bool: {must: {match: {title: "coca"}}}}}',
+            '{query: {bool: {must: [{match: {title: "coca"}}]}}}',
             '{camera: {lens: "50mm"}}',
-            "{compare: {equal: true}}",
+            "{camera: {lens: }}",
         ],
     )
     def test_i57_a_word_the_plural_fold_reaches_parses(self, tmp_path: Path, params: str) -> None:
@@ -62,6 +63,12 @@ class TestMatcherValidation:
         [
             ('{id: {matches: "[0-9"}}', "invalid regex"),
             ('{product: {matchs: "coca"}}', "did you mean 'matches'"),  # I57
+            ('{product: {match: "^coca"}}', "did you mean 'matches'"),  # I57
+            ("{id: {match: 1042}}", "did you mean 'matches'"),  # I57: a number to YAML
+            ("{dia: {match: 2026-12-21}}", "did you mean 'matches'"),  # I57: a date to YAML
+            ("{id: {match: }}", "did you mean 'matches'"),  # I57: null to YAML
+            ("{ids: {lens: 3}}", "did you mean 'len'"),  # I57
+            ('{id: {equal: "1042"}}', "did you mean 'equals'"),  # I57
             ('{product: {not_match: "coca"}}', "did you mean 'not_matches'"),  # I57
             ('{product: {contain: "coca"}}', "did you mean 'contains'"),
             ('{product: {not_contian: "zero"}}', "did you mean 'not_contains'"),  # I27

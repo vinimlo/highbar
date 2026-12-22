@@ -245,6 +245,11 @@ LIST_OPERAND_KEYS = ("in", "contains_all")
 ITEM_KEYS = ("any", "all")
 
 
+def _is_length(value: Any) -> bool:
+    """Whether a value can be the operand of a length matcher: a whole number, 0 or more."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _is_matcher(expected: Any) -> bool:
     mapping = as_dict(expected)
     return mapping is not None and len(mapping) > 0 and set(mapping) <= MATCHER_KEYS
@@ -267,13 +272,6 @@ def _stem(key: str) -> str:
 # `contain`, `Matches`, `not-contains`... A dict keyed by one of these is not a matcher,
 # so without this check it would silently be compared as a literal.
 _NEAR_MISSES = {_stem(key): key for key in MATCHER_KEYS}
-
-# The keys the fold reaches that are words, written as a word is (I57): `{query: {match:
-# ...}}` is Elasticsearch's most common query, and a camera has a `lens`. They are
-# compared as written. The fold reaches 35 keys in lower case (test_match.py lists them);
-# the others, `matchs`, `gts`, `not_match`, `Match`, are no word and are still refused.
-# `contain` is a word too, but it is also one letter from `contains`, which I27 counts.
-_WORDS = frozenset({"contain", "equal", "lens", "match"})
 
 # The names a typo is checked against (I27). The short ones (in, lt, gt, lte, gte, len,
 # any, all) are left out: one letter from them are ordinary argument names (id, min, many).
@@ -307,7 +305,7 @@ def _one_edit(typed: str, name: str) -> bool:
 def _intended_matcher(key: str) -> str | None:
     """The matcher a key that is not one was most likely meant to be, if any."""
     stem = _stem(key)
-    if stem in _NEAR_MISSES and key not in _WORDS:
+    if stem in _NEAR_MISSES:
         return _NEAR_MISSES[stem]
     # A typo the folding misses, `not_contian` or `mathces`, compared as typed and as a
     # stem, so a plural on top of it (`contians`) is still one letter off.
@@ -353,12 +351,25 @@ def _is_base(rest: str) -> bool:
 
 def _built_like_a_matcher(key: str) -> bool:
     """Whether a key that is not a matcher is made of the parts of matcher names."""
-    if key in _WORDS:  # A dropped plural alone, `match` or `equal`, is a word.
-        return False
     rest = key.lower().replace("-", "_").removeprefix(_NEGATION)
     return _is_base(rest) or any(
         rest.startswith(modifier) and _is_base(rest[len(modifier) :]) for modifier in _MODIFIERS
     )
+
+
+def _is_a_word(key: str, value: Any) -> bool:
+    """Whether a key the plural fold reaches is a name of its own, by the value it has (I57).
+
+    `{query: {match: {title: x}}}` is Elasticsearch's most common query, and a camera has a
+    `lens`. They are also the likeliest slips of `matches` and `len`, so each is a word only
+    with a value nobody writes for the matcher. A regex left without quotes is a number, a
+    date or nothing in YAML, so only an object or a list tells `match` apart. `equal` is
+    never a word here: `equals` takes any value. What stays open is `lens: {gte: 1}`, meant
+    as a length: it reads like `lens: {contains: "50"}`, which is a real check.
+    """
+    if key == "match":
+        return isinstance(value, (dict, list))
+    return key == "lens" and not _is_length(value)
 
 
 def validate_expected(expected: Any, where: str) -> None:
@@ -385,7 +396,10 @@ def validate_expected(expected: Any, where: str) -> None:
         raise ValueError(msg)
 
     if not known:
-        for key in unknown:
+        for name, value in mapping.items():
+            key = str(name)
+            if _is_a_word(key, value):
+                continue
             intended = _intended_matcher(key)
             if intended:
                 msg = (
@@ -442,7 +456,7 @@ def validate_expected(expected: Any, where: str) -> None:
         if key not in mapping:
             continue
         size = mapping[key]
-        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        if not _is_length(size):
             msg = f"{where}: '{key}' needs a whole number, 0 or more, got {size!r}"
             raise ValueError(msg)
 
