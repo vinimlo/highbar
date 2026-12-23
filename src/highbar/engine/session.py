@@ -41,7 +41,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn, TextIO, cast
@@ -621,7 +621,7 @@ class _Routed:
 
 
 @contextlib.contextmanager
-def _routed(log: _HookLog) -> Iterator[None]:
+def _routed(log: _HookLog) -> Generator[None]:
     """Route the hook's thread's output while the run waits for it, then put it back."""
     saved = sys.stdout, sys.stderr
     routed = _Routed(saved[0], log), _Routed(saved[1], log)

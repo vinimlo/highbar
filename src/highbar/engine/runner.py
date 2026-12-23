@@ -7,7 +7,7 @@ import math
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -831,7 +831,7 @@ class TestRunner:
         return self._jobs > 1
 
     @contextmanager
-    def _unlocked(self) -> Iterator[None]:
+    def _unlocked(self) -> Generator[None]:
         """With --jobs, the send and the wait run without the lock: the rest waits for it."""
         if not self._parallel:
             yield
