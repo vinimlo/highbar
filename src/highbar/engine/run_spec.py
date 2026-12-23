@@ -122,7 +122,7 @@ def run_spec(
     ``reporter`` takes the place of the terminal output of each test. ``on_end`` gets
     the result on every way out, including a run that stopped halfway. ``max_cost`` is the
     ceiling of a whole run, of which earlier specs already ``spent`` that much per
-    currency, ``spent_untagged`` of it with no test context: over it, the spec stops at
+    currency, ``spent_untagged`` of it for no test: over it, the spec stops at
     the end of a test, and ``stopped`` says so. ``max_errors`` executions in a row that
     failed for one cause of the infrastructure stop it after the last of them, counted in
     ``streak``, which earlier specs of the run may have started (None or 0: no stop).

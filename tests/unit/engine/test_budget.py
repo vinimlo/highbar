@@ -848,7 +848,10 @@ class TestUntaggedUsage:
 
         assert [message for message, _ in agent.sent] == ["a"]
         assert summary.stopped is not None
-        assert "9.1 USD (9.0 USD of it with no test context, in no total)" in summary.stopped
+        assert (
+            "9.1 USD (9.0 USD of it in records that count for no test, in no total)"
+            in summary.stopped
+        )
         assert summary.totals is not None
         assert summary.totals.cost == {"USD": 0.1}
         assert summary.totals.complete is False
@@ -873,7 +876,10 @@ class TestUntaggedUsage:
 
         assert [message for message, _ in agent.sent] == ["a"]
         assert summary.stopped is not None
-        assert "9.1 USD (9.0 USD of it with no test context, in no total)" in summary.stopped
+        assert (
+            "9.1 USD (9.0 USD of it in records that count for no test, in no total)"
+            in summary.stopped
+        )
         assert summary.totals is not None
         assert summary.totals.cost == {"USD": 0.1}
         assert summary.untagged_cost == {"USD": 9.0}

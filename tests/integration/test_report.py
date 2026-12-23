@@ -383,7 +383,8 @@ def test_q1_the_ceiling_counts_cost_with_no_test_context_across_specs(project: _
         "specs/a.highbar.yaml",
         "specs/b.highbar.yaml",
     ]
-    assert "0.03 USD (0.01 USD of it with no test context" in data["stopped"]["message"]
+    message = data["stopped"]["message"]
+    assert "0.03 USD (0.01 USD of it in records that count for no test, in no total)" in message
     assert data["totals"]["cost"] == {"USD": 0.02}
     assert data["totals"]["complete"] is False
 
@@ -515,12 +516,18 @@ def test_i58_an_attached_agents_is_left_out(project: _Project, names: tuple[str,
 
 
 @pytest.mark.timeout(30)
-def test_i58_a_run_max_cost_stopped_says_the_same_amount(project: _Project) -> None:
-    result = project.run(project.spec(PASSES, PASSES, args=STRAY), "--max-cost", "5")
+@pytest.mark.parametrize("names", [(), ANOTHER_TEST], ids=["no context", "another test"])
+def test_i58_a_run_max_cost_stopped_says_the_same_amount(
+    project: _Project, names: tuple[str, ...]
+) -> None:
+    """Its message is about the same money, so it says it in words as true of every case."""
+    result = project.run(project.spec(PASSES, PASSES, args=(*STRAY, *names)), "--max-cost", "5")
 
     assert result.returncode == 3, result.stdout + result.stderr
     data = project.data()
-    assert "9.1 USD (9.0 USD of it with no test context" in data["stopped"]["message"]
+    message = data["stopped"]["message"]
+    assert "9.1 USD (9.0 USD of it in records that count for no test, in no total)" in message
+    assert "no test context" not in message
     assert data["untagged_totals"]["cost"] == {"USD": 9.0}
     assert f"{ALSO_SPENT} 9.0 USD in" in result.stdout
 

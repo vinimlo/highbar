@@ -2294,10 +2294,12 @@ class TestRunner:
             self._stopped = stop_message(count, cause, name)
 
     def _untagged_share(self, over: Mapping[str, float]) -> str:
-        """How much of ``over`` had no test context: why the totals show less than that."""
+        """How much of ``over`` counts for no test: why the totals show less than that."""
         costs = add_costs(self._spent_untagged, _cost_of(self._strays))
         shares = {name: cost for name, cost in costs.items() if name in over and cost}
-        return f" ({_amounts(shares)} of it with no test context, in no total)" if shares else ""
+        if not shares:
+            return ""
+        return f" ({_amounts(shares)} of it in records that count for no test, in no total)"
 
     def _unmetered(self, usage: Usage | None) -> bool:
         """--max-cost could not count all of a turn: its own cost, or usage next to it."""
