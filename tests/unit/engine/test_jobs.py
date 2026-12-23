@@ -61,6 +61,8 @@ UNTAGGED = (
     "not observed: with --jobs, every record must carry agent.correlate "
     "(untagged records cannot be told apart)"
 )
+# How long a send waits for another test before it fails: never reached when all is well.
+TIMEOUT = 10
 # A trace line that cannot be read: the collector raises when a read reaches it.
 BAD_LINE = Window()
 
@@ -88,6 +90,7 @@ class _Agent:
     def __init__(self, script: Script) -> None:
         self._script = script
         self._lock = threading.Lock()
+        self._sends = threading.Condition(self._lock)
         self._windows: list[Window] = []
         self.ids: dict[str, str] = {}  # message -> its test id
         self.sent: list[str] = []
@@ -107,6 +110,7 @@ class _Agent:
             self.sent.append(message)
             self._flying += 1
             self.most_in_flight = max(self.most_in_flight, self._flying)
+            self._sends.notify_all()
         try:
             reply = self._script(self, message, values.test_id)
         finally:
@@ -114,6 +118,12 @@ class _Agent:
                 self._flying -= 1
                 self.done.append(message)
         return "ok" if reply is None else reply
+
+    def wait_sent(self, *messages: str) -> None:
+        """Hold a send until every one of ``messages`` was sent, however slow the threads start."""
+        with self._sends:
+            if not self._sends.wait_for(lambda: set(messages) <= set(self.sent), TIMEOUT):
+                pytest.fail(f"after {TIMEOUT} s only {self.sent} were sent, not all of {messages}")
 
     def write(self, *windows: Window) -> None:
         with self._lock:
@@ -446,18 +456,33 @@ class TestRecordsNoReadCanGiveToOneTest:
         assert (a.status, b.status) == (Status.PASSED, Status.PASSED), (a.errors, b.errors)
 
 
+def _t1_ends_first(usage: Usage) -> _Agent:
+    """An agent with t1, t2 and t3 in flight together, where t1 ends first and each spends
+    ``usage``.
+
+    No clock says so. t1 waits for the three sends, and the others for the read that takes
+    in the turn of t1. The runner holds its lock from that read until it has counted the
+    cost of t1, so what t2 and t3 spend is always counted after it.
+    """
+    t1_read = threading.Event()
+
+    def script(agent: _Agent, message: str, test_id: str) -> None:
+        agent.wait_sent("t1", "t2", "t3")
+        if message != "t1" and not t1_read.wait(TIMEOUT):
+            pytest.fail(f"after {TIMEOUT} s no read took in the turn of 't1'")
+        agent.write(_turn(test_id, usage))
+
+    agent = _Agent(script)
+    _seen(agent, "t1", t1_read)
+    return agent
+
+
 class TestStops:
     def test_hb8_max_cost_stops_dispatch_and_says_the_overshoot_and_the_tests_in_flight(
         self,
     ) -> None:
         """D4: the tests in flight finish, and the message says what they spent over."""
-        usage = Usage(cost=0.25, currency="USD")
-
-        def script(agent: _Agent, message: str, test_id: str) -> None:
-            time.sleep(0.05 if message == "t1" else 0.4)
-            agent.write(_turn(test_id, usage))
-
-        agent = _Agent(script)
+        agent = _t1_ends_first(Usage(cost=0.25, currency="USD"))
 
         summary = _runner(agent, jobs=3, max_cost=0.2).run(
             _spec(*(Case(trigger=f"t{i}", expect=SAYS_OK) for i in range(1, 5)))
@@ -474,13 +499,9 @@ class TestStops:
 
     def test_i19_a_ceiling_leaves_no_cost_outside_the_result(self) -> None:
         """What --max-cost counted is in the totals or in ``unfinished``: none of it is lost."""
-        usage = Usage(cost=0.25, currency="USD")
+        agent = _t1_ends_first(Usage(cost=0.25, currency="USD"))
 
-        def script(agent: _Agent, message: str, test_id: str) -> None:
-            time.sleep(0.05 if message == "t1" else 0.4)
-            agent.write(_turn(test_id, usage))
-
-        runner = _runner(_Agent(script), jobs=3, max_cost=0.2)
+        runner = _runner(agent, jobs=3, max_cost=0.2)
         summary = runner.run(
             _spec(*(Case(trigger=f"t{i}", expect=SAYS_OK, runs=2) for i in range(1, 5)))
         )
@@ -497,13 +518,9 @@ class TestStops:
     ) -> None:
         """HB-33 with D4: past the ceiling with every test already started, nothing was
         left out; the message still says what the tests in flight spent over it."""
-        usage = Usage(cost=0.25, currency="USD")
+        agent = _t1_ends_first(Usage(cost=0.25, currency="USD"))
 
-        def script(agent: _Agent, message: str, test_id: str) -> None:
-            time.sleep(0.05 if message == "t1" else 0.4)
-            agent.write(_turn(test_id, usage))
-
-        summary = _runner(_Agent(script), jobs=3, max_cost=0.2).run(
+        summary = _runner(agent, jobs=3, max_cost=0.2).run(
             _spec(*(Case(trigger=f"t{i}", expect=SAYS_OK) for i in range(1, 4)))
         )
 
@@ -518,7 +535,7 @@ class TestStops:
         self,
     ) -> None:
         def script(agent: _Agent, message: str, test_id: str) -> None:
-            time.sleep(0.1)
+            agent.wait_sent("t0", "t1")
             raise AgentResponseError(
                 f"HTTP 500 from {ENDPOINT}: down",
                 InfraCause("http_status", ENDPOINT, status=500),
@@ -622,7 +639,7 @@ class TestReplyFromTurn:
 
     def test_hb8_a_missing_reply_is_still_an_error_that_max_errors_counts(self) -> None:
         def script(agent: _Agent, message: str, test_id: str) -> str:
-            time.sleep(0.05)
+            agent.wait_sent("t0", "t1")
             agent.write(_turn(test_id))  # a turn with no response
             return ""
 
