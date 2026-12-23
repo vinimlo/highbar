@@ -95,6 +95,8 @@ class JsonReport:
                 "complete": complete,
                 "summary": _totals([summary]),
                 "totals": _usage_totals(summary.totals),
+                # In no total, which are about the tests, and spent all the same (I58).
+                "untagged_totals": _usage_totals(add_up(summary.untagged)),
                 "warnings": list(summary.warnings),
                 "suites": [asdict(suite) for suite in summary.suites],
                 "tests": [asdict(test, dict_factory=_shown) for test in summary.tests],
@@ -126,6 +128,7 @@ class JsonReport:
 
     def _body(self, *, exit_code: int | None, complete: bool) -> dict[str, Any]:
         usages = [u for summary in self._summaries for test in summary.tests for u in test.usages]
+        untagged = [u for summary in self._summaries for u in summary.untagged]
         stopped: dict[str, Any] | None = None
         if self._stopped is not None:
             # The tests it stopped in the middle of are no result, and in no total; what
@@ -144,6 +147,7 @@ class JsonReport:
             "git_sha": self._git_sha,
             "summary": _totals(self._summaries),
             "totals": _usage_totals(add_up(usages)),
+            "untagged_totals": _usage_totals(add_up(untagged)),
             "specs": self._specs,
         }
 
