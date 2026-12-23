@@ -201,7 +201,7 @@ It has the shape of `totals`, with `turns` counting the records. None of it is i
   ! The agent also spent 18.0 USD in records that count for no test of this run, in no total.
 ```
 
-It is `null` when no such record had usage, and always for an [attached agent](/guides/attach-mode), which may be serving someone else.
+It is `null` when no such record had usage, and always for an [attached agent](/guides/attach-mode), which may be serving someone else. In a run with specs of both kinds, the run's `untagged_totals` is the sum of the agents highbar started only, and its `complete: true` says nothing about the attached ones.
 
 ## JUnit XML
 
