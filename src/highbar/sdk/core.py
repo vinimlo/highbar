@@ -11,7 +11,7 @@ import atexit
 import os
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from decimal import Decimal
 from importlib.metadata import PackageNotFoundError, version
@@ -249,7 +249,7 @@ class Highbar:
         self._write(record)
 
     @contextmanager
-    def turn(self, *, message: str | None = None, **context_fields: Any) -> Iterator[TurnHandle]:
+    def turn(self, *, message: str | None = None, **context_fields: Any) -> Generator[TurnHandle]:
         """Mark the handling of one message: writes a `turn` record when the block ends.
 
         Tool calls inside the block carry the turn's context. The record is written even

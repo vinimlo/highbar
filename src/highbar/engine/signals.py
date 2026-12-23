@@ -12,7 +12,7 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from types import FrameType
 from typing import Any
@@ -21,7 +21,7 @@ HELD = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 @contextmanager
-def holding_signals(notice: str | None = None) -> Iterator[None]:
+def holding_signals(notice: str | None = None) -> Generator[None]:
     """Hold Ctrl-C, SIGTERM and SIGHUP while the block runs, then deliver the first.
 
     ``notice`` goes to stderr once, on the first signal held: a wait that says nothing

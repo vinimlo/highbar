@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 import signal
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from functools import partial
@@ -907,7 +907,7 @@ def init() -> None:
 
 
 @contextmanager
-def _terminate_as_exit() -> Iterator[None]:
+def _terminate_as_exit() -> Generator[None]:
     """Turn SIGTERM and SIGHUP into SystemExit(128 + signal) while a run is going.
 
     `timeout`, closing the terminal and cancelling a CI job send these. Uncaught, they
