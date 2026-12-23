@@ -245,6 +245,11 @@ LIST_OPERAND_KEYS = ("in", "contains_all")
 ITEM_KEYS = ("any", "all")
 
 
+def _is_length(value: Any) -> bool:
+    """Whether a value can be the operand of a length matcher: a whole number, 0 or more."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _is_matcher(expected: Any) -> bool:
     mapping = as_dict(expected)
     return mapping is not None and len(mapping) > 0 and set(mapping) <= MATCHER_KEYS
@@ -352,6 +357,21 @@ def _built_like_a_matcher(key: str) -> bool:
     )
 
 
+def _is_a_word(key: str, value: Any) -> bool:
+    """Whether a key the plural fold reaches is a name of its own, by the value it has (I57).
+
+    `{query: {match: {title: x}}}` is Elasticsearch's most common query, and a camera has a
+    `lens`. They are also the likeliest slips of `matches` and `len`, so each is a word only
+    with a value nobody writes for the matcher. A regex left without quotes is a number, a
+    date or nothing in YAML, so only an object or a list tells `match` apart. `equal` is
+    never a word here: `equals` takes any value. What stays open is `lens: {gte: 1}`, meant
+    as a length: it reads like `lens: {contains: "50"}`, which is a real check.
+    """
+    if key == "match":
+        return isinstance(value, (dict, list))
+    return key == "lens" and not _is_length(value)
+
+
 def validate_expected(expected: Any, where: str) -> None:
     """Reject expected values whose matchers are malformed or ambiguous.
 
@@ -376,7 +396,10 @@ def validate_expected(expected: Any, where: str) -> None:
         raise ValueError(msg)
 
     if not known:
-        for key in unknown:
+        for name, value in mapping.items():
+            key = str(name)
+            if _is_a_word(key, value):
+                continue
             intended = _intended_matcher(key)
             if intended:
                 msg = (
@@ -433,7 +456,7 @@ def validate_expected(expected: Any, where: str) -> None:
         if key not in mapping:
             continue
         size = mapping[key]
-        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        if not _is_length(size):
             msg = f"{where}: '{key}' needs a whole number, 0 or more, got {size!r}"
             raise ValueError(msg)
 
