@@ -9,7 +9,12 @@ from rich.console import Console
 from highbar.domain.models import RunSummary, Status, Usage
 from highbar.domain.models import TestResult as Result
 from highbar.engine.usage import add_up
-from highbar.reporters.terminal import TerminalReporter, format_summary, unfinished_line
+from highbar.reporters.terminal import (
+    TerminalReporter,
+    format_summary,
+    unfinished_line,
+    untagged_line,
+)
 
 
 @pytest.fixture
@@ -173,6 +178,28 @@ class TestUnfinished:
 
         assert line is not None
         assert "had spent 1.5 EUR + 0.01 USD (incomplete)," in line
+
+
+class TestUntagged:
+    def test_i58_no_known_cost_says_nothing(self) -> None:
+        assert untagged_line(None) is None
+        assert untagged_line(add_up([Usage(input_tokens=5, output_tokens=1)])) is None
+        assert untagged_line(add_up([Usage(cost=0.0, currency="USD")])) is None
+
+    def test_i58_the_cost_in_one_line(self) -> None:
+        nine = Usage(input_tokens=100, output_tokens=10, cost=9.0, currency="USD")
+
+        assert untagged_line(add_up([nine, nine])) == (
+            "The agent also spent 18.0 USD in records that name no test of this run, in no total."
+        )
+
+    def test_i58_each_currency_on_its_own(self) -> None:
+        euro, dollar = Usage(cost=1.5, currency="EUR"), Usage(cost=9.0, currency="USD")
+
+        line = untagged_line(add_up([dollar, euro]))
+
+        assert line is not None
+        assert "also spent 1.5 EUR + 9.0 USD (incomplete) in records" in line
 
 
 class _Writes:

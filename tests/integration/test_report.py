@@ -388,6 +388,121 @@ def test_q1_the_ceiling_counts_cost_with_no_test_context_across_specs(project: _
     assert data["totals"]["complete"] is False
 
 
+# I58: what the agent spent in records of no test counted for --max-cost and showed nowhere.
+STRAY = ("--cost", "0.1", "--stray-cost", "9")
+ANOTHER_TEST = ("--stray-test", "not-a-test-of-this-run")
+ALSO_SPENT = "The agent also spent"
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(
+    ("names", "complete"), [((), False), (ANOTHER_TEST, True)], ids=["no context", "another test"]
+)
+def test_i58_spend_of_no_test_is_in_the_report_and_the_terminal(
+    project: _Project, names: tuple[str, ...], complete: bool
+) -> None:
+    result = project.run(project.spec(PASSES, PASSES, args=(*STRAY, *names)))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = project.data()
+    jsonschema.Draft202012Validator(_closed(_schema())).validate(data)
+    untagged = data["untagged_totals"]
+    assert untagged["cost"] == {"USD": 18.0}
+    assert (untagged["turns"], untagged["input_tokens"], untagged["output_tokens"]) == (2, 200, 20)
+    assert data["specs"][0]["untagged_totals"] == untagged
+    assert (
+        f"{ALSO_SPENT} 18.0 USD in records that name no test of this run, in no total."
+        in result.stdout
+    )
+    # The totals are about the tests, and stay as they were.
+    assert data["totals"]["cost"] == {"USD": 0.2}
+    assert data["totals"]["complete"] is complete
+
+
+@pytest.mark.timeout(40)
+def test_i58_each_spec_has_its_own_and_the_run_their_sum(project: _Project) -> None:
+    project.spec(PASSES, name="specs/a.highbar.yaml", args=STRAY)
+    project.spec(PASSES, name="specs/b.highbar.yaml", args=("--cost", "0.1", "--stray-cost", "2"))
+    project.spec(PASSES, name="specs/c.highbar.yaml", args=("--cost", "0.1"))
+
+    result = project.run("specs")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = project.data()
+    first, second, third = (spec["untagged_totals"] for spec in data["specs"])
+    assert (first["cost"], second["cost"], third) == ({"USD": 9.0}, {"USD": 2.0}, None)
+    assert data["untagged_totals"]["cost"] == {"USD": 11.0}
+    assert data["untagged_totals"]["turns"] == 2
+    lines = [line for line in result.stdout.splitlines() if ALSO_SPENT in line]
+    assert len(lines) == 2
+    assert f"{ALSO_SPENT} 9.0 USD in" in lines[0]
+    assert f"{ALSO_SPENT} 2.0 USD in" in lines[1]
+
+
+@pytest.mark.timeout(30)
+def test_i58_without_such_records_it_is_null_and_nothing_is_said(project: _Project) -> None:
+    result = project.run(project.spec(PASSES, args=("--cost", "0.1")))
+
+    data = project.data()
+    jsonschema.Draft202012Validator(_closed(_schema())).validate(data)
+    assert data["untagged_totals"] is None
+    assert data["specs"][0]["untagged_totals"] is None
+    assert ALSO_SPENT not in result.stdout
+
+
+@pytest.mark.timeout(40)
+@pytest.mark.parametrize("names", [(), ANOTHER_TEST], ids=["no context", "another test"])
+def test_i58_an_attached_agents_is_left_out(project: _Project, names: tuple[str, ...]) -> None:
+    """It may be serving someone else, whose spend is not this run's."""
+    port = _free_port()
+    traces = project.root / "traces.jsonl"
+    traces.touch()
+    server = subprocess.Popen(
+        [sys.executable, str(SERVER), "--port", str(port), *STRAY, *names],
+        env={**os.environ, "HIGHBAR_TRACES_URL": str(traces)},
+    )
+    spec = project.root / "attached.highbar.yaml"
+    spec.write_text(
+        f'agent:\n  endpoint: "http://127.0.0.1:{port}/chat"\n'
+        f'  health: "http://127.0.0.1:{port}/health"\n'
+        f'  traces: "{traces}"\n  settle_time: 50\n' + project.suites(PASSES),
+        encoding="utf-8",
+    )
+
+    try:
+        assert _wait_until(lambda: accepts_connections("127.0.0.1", port), 10)
+        result = project.run(spec.name)
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = project.data()
+    assert data["totals"]["cost"] == {"USD": 0.1}
+    assert (data["untagged_totals"], data["specs"][0]["untagged_totals"]) == (None, None)
+    assert ALSO_SPENT not in result.stdout
+
+
+@pytest.mark.timeout(30)
+def test_i58_a_run_max_cost_stopped_says_the_same_amount(project: _Project) -> None:
+    result = project.run(project.spec(PASSES, PASSES, args=STRAY), "--max-cost", "5")
+
+    assert result.returncode == 3, result.stdout + result.stderr
+    data = project.data()
+    assert "9.1 USD (9.0 USD of it with no test context" in data["stopped"]["message"]
+    assert data["untagged_totals"]["cost"] == {"USD": 9.0}
+    assert f"{ALSO_SPENT} 9.0 USD in" in result.stdout
+
+
+@pytest.mark.timeout(30)
+def test_a_reader_that_left_before_the_untagged_line_keeps_the_code(project: _Project) -> None:
+    """It comes after the summary: said to nobody, it cannot turn a 0 into a 1 (I2, I58)."""
+    result = _piped(project, project.spec(PASSES, args=STRAY), "sed -n '/passed/{p;q;}'")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert project.data()["exit_code"] == 0
+
+
 @pytest.mark.timeout(30)
 def test_j5_invalid_spec_reports_why(project: _Project) -> None:
     (project.root / "bad.highbar.yaml").write_text("agent: {endpoint: 1}\n", encoding="utf-8")

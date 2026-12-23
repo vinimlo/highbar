@@ -49,22 +49,41 @@ def _usage_parts(totals: UsageTotals) -> list[str]:
     return parts
 
 
+def _spent(totals: UsageTotals | None) -> str | None:
+    """The cost of ``totals`` in words, or None when none is known.
+
+    ``incomplete`` as in the summary line: part of the sum is unknown.
+    """
+    if totals is None or not any(cost > 0 for cost in totals.cost.values()):
+        return None
+    costs = sorted(totals.cost.items())
+    partial = "" if totals.complete else " (incomplete)"
+    return " + ".join(f"{amount(cost)} {currency}" for currency, cost in costs) + partial
+
+
 def unfinished_line(totals: UsageTotals | None) -> str | None:
     """What the tests a run stopped in the middle of had spent, or None when nothing known.
 
     They are no result, so the cost is in no total: without this line, money spent on
-    them shows nowhere in the terminal (I19). ``incomplete`` as in the summary line: part
-    of the sum is unknown, such as a turn whose record the run stopped before reading.
+    them shows nowhere in the terminal (I19). A turn whose record the run stopped before
+    reading makes it incomplete.
     """
-    costs = sorted((currency, cost) for currency, cost in (totals.cost if totals else {}).items())
-    if not any(cost > 0 for _, cost in costs):
+    spent = _spent(totals)
+    if spent is None:
         return None
-    assert totals is not None
-    spent = " + ".join(f"{amount(cost)} {currency}" for currency, cost in costs)
-    partial = "" if totals.complete else " (incomplete)"
-    return (
-        f"Tests still running had spent {spent}{partial}, in no total because they did not finish."
-    )
+    return f"Tests still running had spent {spent}, in no total because they did not finish."
+
+
+def untagged_line(totals: UsageTotals | None) -> str | None:
+    """What the agent spent in records of no test, or None when nothing known.
+
+    ``--max-cost`` counts it and no total does: without this line, only a run stopped by
+    the ceiling says it (I58).
+    """
+    spent = _spent(totals)
+    if spent is None:
+        return None
+    return f"The agent also spent {spent} in records that name no test of this run, in no total."
 
 
 def format_summary(summary: RunSummary, *, styled: bool = False) -> str:

@@ -1154,6 +1154,7 @@ class TestRunner:
             if execution.test_index not in told
             for turn in execution.turns
         )
+        untagged = tuple(self._masked_parts(stray) for stray in list(self._strays))
         tests = tuple(self._outcome(index, seen) for index, seen in reported)
         statuses = [test.status for test in tests]
         return RunSummary(
@@ -1168,9 +1169,10 @@ class TestRunner:
             totals=add_up(usage for test in tests for usage in test.usages),
             suites=_suites(tests),
             stopped=self._mask(self._stopped),
-            untagged_cost=_cost_of(self._masked_parts(stray) for stray in self._strays),
+            untagged_cost=_cost_of(untagged),
             stop_reason=self._stop_reason,
             unfinished=unfinished,
+            untagged=untagged,
             watched_ms=min(
                 (test.watched_ms for test in tests if test.watched_ms is not None), default=None
             ),

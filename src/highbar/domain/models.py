@@ -776,8 +776,9 @@ class RunSummary:
     infrastructure, which can come in the middle of a test). ``tests`` then holds the
     ones that ran, and a test that stopped halfway is an error with the executions it had.
 
-    ``untagged_cost`` is what an agent highbar started spent, per currency, in `turn`
-    records with no test context: in no total, and counted by the cost ceiling.
+    ``untagged`` is the usage an agent highbar started reported in records that name no
+    test of this run, with no test context or with another one, one per record: in no
+    total, and counted by the cost ceiling. ``untagged_cost`` is its cost, per currency.
 
     ``unfinished`` is the usage of every turn of the tests the run stopped in the middle
     of, one per turn: they are no result, so in no total, but what they read was spent.
@@ -799,3 +800,4 @@ class RunSummary:
     # The least of the tests' watched_ms: how long every call they forbid was watched for
     watched_ms: float | None = None
     unfinished: tuple[Usage | None, ...] = ()
+    untagged: tuple[Usage, ...] = ()
