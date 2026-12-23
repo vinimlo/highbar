@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=c6c89b7cc42b commit=44407eb -->
+<!-- source: README.md sha256=1fc05303d2a1 commit=9a64733 -->
 
-> このドキュメントはコミット 6ef4ffc 時点の英語版 README の翻訳であり、内容に違いがある場合は英語版の [README.md](README.md) が正となります。
+> このドキュメントはコミット 9a64733 時点の英語版 README の翻訳であり、内容に違いがある場合は英語版の [README.md](README.md) が正となります。
 
 <div align="center">
 
