@@ -665,6 +665,8 @@ class TestRunner:
     new, and requires the SDK's `hello` in it before any test that checks tool calls.
     """
 
+    __test__ = False  # not a class of tests, for pytest
+
     def __init__(
         self,
         adapter: SubprocessAdapter,
