@@ -38,6 +38,10 @@ def combine(statuses: Iterable[Status]) -> Status:
     return Status.PASSED
 
 
+# What agent.traces.format names: highbar's own contract, or OTLP JSON lines (HB-48).
+TRACE_FORMATS = ("highbar", "otlp")
+
+
 @dataclass(frozen=True)
 class Trace:
     """One tool call, from a `tool` record of the trace contract.
@@ -50,16 +54,27 @@ class Trace:
     fn: str
     args: dict[str, Any]
     result: Any
-    started_at: float
-    ended_at: float
+    # None when the record did not say: an OpenTelemetry span without its timestamps.
+    # `ordered` cannot be checked on such a call (review of #98, F2).
+    started_at: float | None
+    ended_at: float | None
     error: str | None = None
     context: dict[str, Any] = field(default_factory=dict[str, Any])
     # False when the record had no `result` key: what the tool returned was not seen,
     # which is not the same as having returned null (review of #74, HB-37).
     has_result: bool = True
+    # False when the arguments were not recorded: an OpenTelemetry tool span exports
+    # them only with content capture on (HB-48). `params` cannot be checked on it.
+    has_args: bool = True
 
     @property
-    def duration_ms(self) -> float:
+    def timed(self) -> bool:
+        return self.started_at is not None and self.ended_at is not None
+
+    @property
+    def duration_ms(self) -> float | None:
+        if self.started_at is None or self.ended_at is None:
+            return None
         return (self.ended_at - self.started_at) * 1000
 
 
@@ -107,6 +122,13 @@ class LlmCall:
 
     Its tokens are shown, not summed: the `turn`'s usage is what budgets read, so
     nothing counts twice (decision E3, on the card).
+
+    ``source`` says who wrote it: ``"proxy"`` for highbar's LLM proxy (HB-30), None for
+    the agent. ``read`` is False when the writer saw the call and could not read its
+    usage, with ``unread`` saying why; None means the writer did not say. A token field
+    that is None is unknown, never zero, and an unread call's count is not whole.
+    ``call`` is the proxy's: ``"model"`` for a call to a model endpoint (chat/completions,
+    responses, messages), ``"other"`` for one it passed on (a list of the models).
     """
 
     ts: float
@@ -121,6 +143,13 @@ class LlmCall:
     cache_tokens: int | None = None
     latency_ms: float | None = None
     error: str | None = None
+    source: str | None = None
+    read: bool | None = None
+    unread: str | None = None  # why the usage was not read, when read is False
+    cost: float | None = None  # what the provider said the call cost (OpenRouter)
+    currency: str | None = None
+    # The proxy's: "model" for a call to a model endpoint, "other" for one it passed on.
+    call: str | None = None
 
 
 @dataclass(frozen=True)
@@ -252,12 +281,26 @@ class AgentConfig:
     timeout: int = 60000
     request: RequestConfig = field(default_factory=RequestConfig)
     response: str | None = None
+    # Where the reply text comes from: the HTTP body, or the `response` of the test
+    # execution's turn record, for an agent that answers later through a queue (HB-14).
+    reply: str = "body"
     traces: str | None = None
+    # How the trace file is written: highbar's own contract, or OTLP JSON lines (HB-48).
+    trace_format: str = "highbar"
+    # agent.traces.tools (OTLP only): the tools the agent has, each emitting a tool span.
+    # What a name in the spec is checked against; None when the spec does not say.
+    trace_tools: tuple[str, ...] | None = None
     session: SessionConfig | None = None
     run: RunConfig | None = None
     correlate: dict[str, Any] = field(default_factory=lambda: {"test": "{{test.id}}"})
     # Each value expanded from ${NAME}, and the name: what output must never show.
     secrets: dict[str, str] = field(default_factory=dict[str, str])
+    # HB-30: the agent's model calls go through highbar's LLM proxy, whose count of them
+    # is the usage budgets and --max-cost hold. Managed mode only. The upstreams, by
+    # provider ("openai", "anthropic"), when the spec gives them: they take the place of
+    # the environment's base URLs.
+    llm_proxy: bool = False
+    llm_proxy_upstreams: dict[str, str] = field(default_factory=dict[str, str])
 
     @property
     def managed(self) -> bool:
@@ -366,6 +409,13 @@ class Expect:
     check: str | None = None  # "module:function" of the author's own check (HB-12)
     llm: LlmExpect | None = None  # the calls to the model (HB-11)
     retrieval: RetrievalExpect | None = None  # what entered the prompt (HB-3)
+    # How long the agent may take to answer the message, from request to reply (HB-18).
+    max_duration_ms: float | None = None
+
+    def __post_init__(self) -> None:
+        # 1000 and 1000.0 are one limit, and one definition_sha256.
+        if self.max_duration_ms is not None:
+            object.__setattr__(self, "max_duration_ms", float(self.max_duration_ms))
 
     @property
     def forbids_calls(self) -> bool:
@@ -434,6 +484,8 @@ class Test:
     # The state a negative control must end in (HB-21): ``failed`` or ``error``. The test
     # passes when it ends exactly there; None: it must pass, as every test.
     expect_status: Status | None = None
+    # Labels for --tag, its suite's and its own (HB-17). Like name and id, out of the hash.
+    tags: tuple[str, ...] = ()
 
     @property
     def forbids_calls(self) -> bool:
@@ -589,7 +641,7 @@ class ToolOutcome:
     name: str
     args: dict[str, Any]
     error: str | None
-    duration_ms: float
+    duration_ms: float | None  # None when the call's times were not recorded
     late: bool = False  # recorded after the test's window closed
 
 
@@ -629,6 +681,9 @@ class TurnOutcome:
     tools: tuple[ToolOutcome, ...] = ()
     usage: Usage | None = None
     budget: Budget | None = None
+    # agent.llm_proxy (HB-30): what the agent's `turn` records said, when the proxy's
+    # count took its place as ``usage``. Shown, not added.
+    agent_usage: Usage | None = None
 
 
 @dataclass(frozen=True)
@@ -723,6 +778,9 @@ class RunSummary:
 
     ``untagged_cost`` is what an agent highbar started spent, per currency, in `turn`
     records with no test context: in no total, and counted by the cost ceiling.
+
+    ``unfinished`` is the usage of every turn of the tests the run stopped in the middle
+    of, one per turn: they are no result, so in no total, but what they read was spent.
     """
 
     total: int
@@ -740,3 +798,4 @@ class RunSummary:
     stop_reason: str | None = None
     # The least of the tests' watched_ms: how long every call they forbid was watched for
     watched_ms: float | None = None
+    unfinished: tuple[Usage | None, ...] = ()

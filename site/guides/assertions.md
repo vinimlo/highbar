@@ -53,6 +53,12 @@ A value that has no text form (an object, a list) never satisfies a negative mat
 
 An empty text in a matcher (`contains: ""`, `matches: ""`) is refused when the spec loads: `""` is in every text, so it checks nothing. To compare with an empty text, write `{equals: ""}`. An empty object is a check: `options: {}` says that `options` is there and is an object, whatever it holds; `{equals: {}}` says it is an empty one.
 
+A typo in a matcher's name (`not_contian`, `mathces`, `contans`) is refused when the spec loads, with the name it most likely meant. Read as written, it would be an object with that key, and the test would fail on an agent that did the right thing. Two letters swapped count in any name; a letter missing, extra or wrong counts only in the names of 8 letters or more, because in the shorter ones it makes ordinary keys (`math` from `match`, `id` from `in`), and those still compare as written. For an object that really has a key the check refuses, write `{equals: {...}}`.
+
+A name made of the parts of real matchers that is not one (`not_equals`, `not_in`, `len_gte`, `contains_any`) is refused the same way, with the list of the matchers there are: `not_` comes only before `contains` and `matches` and their `i` forms, `len_` only before `lte`, and `_all` only after `contains`. A key counts when it is `not_`, then `len_` or `i`, then the base of a matcher, then `_all` or `_any`; names that only start or end like one (`not_before`, `match_all`, `in_stock`) still compare as written.
+
+A plural dropped or added (`matchs`, `equal`, `contain`, `not_match`) is a typo too. Two of these are also real argument names, and the value tells them apart. `match` with an object or a list compares as written, so the Elasticsearch query `query: {match: {title: coca}}` is an object with a `match` key, and with any other value it is refused as a typo of `matches`, a number or a date YAML read from a regex without quotes included. `lens` compares as written unless its value is a whole number, 0 or more, which reads as a typo of `len`. For a real `{match: true}` or `{equal: 5}`, write `{equals: {match: true}}`.
+
 Bounds and lengths hold only on what they measure. A bound fails on anything that is not a number, a numeric string (`"3"`) and `true` included, and a length fails on anything that is not a list, a string included: a value of the wrong type is a defect the bound is there to catch. Two conditions make a range:
 
 ```yaml test
@@ -139,6 +145,20 @@ expect:
 ```
 
 Each condition that fails gets its own line in the output, ending with what the agent said, cut at 300 characters.
+
+## How long the reply takes: `max_duration_ms`
+
+`max_duration_ms` fails a test whose reply takes longer than that, so a slower search or a slower model shows up as a red test:
+
+```yaml test
+trigger: "Where is order 1042?"
+expect:
+  response:
+    contains: "1042"
+  max_duration_ms: 3000
+```
+
+The time is the one from the request highbar sends to the reply it reads. The session's setup, the settle time and the reading of the trace file are not in it, and with `--jobs` neither is the wait for another test's read. With `agent.reply: turn`, the reply is the turn record's, so the time runs until a read of the trace file finds it: highbar reads every 0.1 s, and with `--jobs` that read may wait for another test's, so the time can be a little more than the agent took. Over the limit, the test fails with `the reply took 4210 ms, over max_duration_ms 3000`. With `runs` and `min_pass`, a slow run counts as any other failed run. In a conversation, each turn's `expect` holds its own limit.
 
 ## Calls to the model: `llm`
 

@@ -1,6 +1,6 @@
 # Quick start
 
-You need Python 3.12 or newer. A virtual environment keeps the example's packages apart from yours:
+You need Python 3.11 or newer. A virtual environment keeps the example's packages apart from yours:
 
 ```console
 python3 -m venv .venv
@@ -26,7 +26,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -51,7 +51,7 @@ The agent has a switch for its guardrails. Set `GUARDRAILS = False` in `agent.py
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders

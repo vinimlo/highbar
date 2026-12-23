@@ -245,6 +245,11 @@ LIST_OPERAND_KEYS = ("in", "contains_all")
 ITEM_KEYS = ("any", "all")
 
 
+def _is_length(value: Any) -> bool:
+    """Whether a value can be the operand of a length matcher: a whole number, 0 or more."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _is_matcher(expected: Any) -> bool:
     mapping = as_dict(expected)
     return mapping is not None and len(mapping) > 0 and set(mapping) <= MATCHER_KEYS
@@ -267,6 +272,104 @@ def _stem(key: str) -> str:
 # `contain`, `Matches`, `not-contains`... A dict keyed by one of these is not a matcher,
 # so without this check it would silently be compared as a literal.
 _NEAR_MISSES = {_stem(key): key for key in MATCHER_KEYS}
+
+# The names a typo is checked against (I27). The short ones (in, lt, gt, lte, gte, len,
+# any, all) are left out: one letter from them are ordinary argument names (id, min, many).
+_LONG_MATCHER_KEYS = sorted(key for key in MATCHER_KEYS if len(key) > 3)
+# A letter missing, extra or wrong counts only in names (or stems) this long. In the
+# shorter ones it makes ordinary words: `math` and `matchers` from `matches`, `batches`
+# and `matched` too, `quals` from `equals`. Nothing a tool takes is one letter from
+# `contains` or the `not_` names. Two letters swapped make no word, and count in all.
+_ONE_LETTER_FROM = 8
+
+
+def _one_edit(typed: str, name: str) -> bool:
+    """Two letters swapped; one missing, extra or wrong only in a long name."""
+    if len(typed) == len(name):
+        diff = [i for i, (a, b) in enumerate(zip(typed, name, strict=True)) if a != b]
+        if len(diff) == 1:
+            return len(name) >= _ONE_LETTER_FROM
+        return (
+            len(diff) == 2
+            and diff[1] == diff[0] + 1
+            and (typed[diff[0]], typed[diff[1]]) == (name[diff[1]], name[diff[0]])
+        )
+    if len(name) < _ONE_LETTER_FROM:
+        return False
+    shorter, longer = sorted((typed, name), key=len)
+    if len(longer) - len(shorter) != 1:
+        return False
+    return any(longer[:i] + longer[i + 1 :] == shorter for i in range(len(longer)))
+
+
+def _intended_matcher(key: str) -> str | None:
+    """The matcher a key that is not one was most likely meant to be, if any."""
+    stem = _stem(key)
+    if stem in _NEAR_MISSES:
+        return _NEAR_MISSES[stem]
+    # A typo the folding misses, `not_contian` or `mathces`, compared as typed and as a
+    # stem, so a plural on top of it (`contians`) is still one letter off.
+    typed = key.lower().replace("-", "_")
+    for name in _LONG_MATCHER_KEYS:
+        if _one_edit(typed, name) or _one_edit(stem, _stem(name)):
+            return name
+    return None
+
+
+# The parts matcher names are built from (I56): `not_` and then `len_` or `i` before a
+# base, `_all` or `_any` after it. A key built the same way that is not a matcher,
+# `not_equals`, `len_gte`, `contains_any`, was compared as a literal dict.
+_NEGATION = "not_"
+_MODIFIERS = ("len_", "i")
+_SUFFIXES = ("_all", "_any")
+
+
+def _strip_affixes(name: str) -> str:
+    name = name.removeprefix(_NEGATION)
+    for modifier in _MODIFIERS:
+        # `in` starts with an `i` that is not one: the rest has to be a name too.
+        if name.startswith(modifier) and name[len(modifier) :] in MATCHER_KEYS:
+            name = name[len(modifier) :]
+    for suffix in _SUFFIXES:
+        if name.endswith(suffix) and name[: -len(suffix)] in MATCHER_KEYS:
+            name = name[: -len(suffix)]
+    return name
+
+
+_BASES = frozenset(_strip_affixes(key) for key in MATCHER_KEYS)
+# A dropped plural (`not_equal`) counts only at the end of a key: `match_all` is an
+# Elasticsearch query, not `matches_all`.
+_FINAL_BASES = _BASES | {_stem(base) for base in _BASES}
+
+
+def _is_base(rest: str) -> bool:
+    for suffix in _SUFFIXES:
+        if rest.endswith(suffix) and rest[: -len(suffix)] in _BASES:
+            return True
+    return rest in _FINAL_BASES
+
+
+def _built_like_a_matcher(key: str) -> bool:
+    """Whether a key that is not a matcher is made of the parts of matcher names."""
+    rest = key.lower().replace("-", "_").removeprefix(_NEGATION)
+    return _is_base(rest) or any(
+        rest.startswith(modifier) and _is_base(rest[len(modifier) :]) for modifier in _MODIFIERS
+    )
+
+
+def _is_a_word(key: str, value: Any) -> bool:
+    """Whether a key the plural fold reaches is a name of its own, by the value it has (I57).
+
+    `{query: {match: {title: x}}}` is Elasticsearch's most common query, and a camera has a
+    `lens`. They are also the likeliest slips of `matches` and `len`, so each is a word only
+    with a value nobody writes for the matcher. A regex left without quotes is a number, a
+    date or nothing in YAML, so only an object or a list tells `match` apart. `equal` is
+    never a word here: `equals` takes any value. What stays open is `lens: {gte: 1}`, meant
+    as a length: it reads like `lens: {contains: "50"}`, which is a real check.
+    """
+    if key == "match":
+        return isinstance(value, (dict, list))
+    return key == "lens" and not _is_length(value)
 
 
 def validate_expected(expected: Any, where: str) -> None:
@@ -293,11 +396,21 @@ def validate_expected(expected: Any, where: str) -> None:
         raise ValueError(msg)
 
     if not known:
-        for key in unknown:
-            intended = _NEAR_MISSES.get(_stem(key))
+        for name, value in mapping.items():
+            key = str(name)
+            if _is_a_word(key, value):
+                continue
+            intended = _intended_matcher(key)
             if intended:
                 msg = (
                     f"{where}: unknown matcher '{key}' — did you mean '{intended}'? "
+                    "For a literal dict with this key, wrap it as {equals: {...}}"
+                )
+                raise ValueError(msg)
+            if _built_like_a_matcher(key):
+                msg = (
+                    f"{where}: unknown matcher '{key}' — highbar has no matcher by that name "
+                    f"(the matchers are {', '.join(sorted(MATCHER_KEYS))}). "
                     "For a literal dict with this key, wrap it as {equals: {...}}"
                 )
                 raise ValueError(msg)
@@ -343,7 +456,7 @@ def validate_expected(expected: Any, where: str) -> None:
         if key not in mapping:
             continue
         size = mapping[key]
-        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        if not _is_length(size):
             msg = f"{where}: '{key}' needs a whole number, 0 or more, got {size!r}"
             raise ValueError(msg)
 

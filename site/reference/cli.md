@@ -16,6 +16,10 @@ Runs the tests of a spec file, or of every `*.highbar.yaml` under a directory. W
 | `--report json=FILE` | Also write the results to FILE. See the [report](/reference/report). `junit=FILE` writes them as JUnit XML, for CI tools that read it, and `markdown=FILE` as a summary for a CI job's page (`$GITHUB_STEP_SUMMARY`). Give it once per file to write more than one. |
 | `--max-cost AMOUNT` | A ceiling on what the whole run spends. Over it, the run stops at the end of the test in progress and exits with 3. |
 | `--max-errors N` | Stop the run once N executions in a row fail for the same cause of the agent's infrastructure, and exit with 4. 5 by default; 0 never stops. |
+| `--jobs N` | Run up to N tests at once (N ≥ 1, 1 by default). Every trace record must then carry `agent.correlate`. See [below](#jobs). |
+| `--suite NAME` | Run only the suites with this name. Repeat it for more suites. See [part of the tests](#part-of-the-tests). |
+| `-k TEXT` | Run only the tests whose `<suite>/<name>` or `id` contains TEXT, ignoring case. Repeat it for any of several. |
+| `--tag NAME` | Run only the tests with this tag, their suite's or their own. Repeat it for any of several. |
 
 All specs are parsed and validated before any agent starts. With several specs, each one prints its own summary, and a total follows at the end. When the turns report [usage](/reference/trace-contract#usage-tokens-and-cost), a summary ends with its tokens and cost, and says `incomplete`, with what is missing, when they are only part of the sum:
 
@@ -24,11 +28,62 @@ All specs are parsed and validated before any agent starts. With several specs, 
   ! incomplete sum: 1 of 3 turns with no cost
 ```
 
+### Part of the tests
+
+`--suite`, `-k` and `--tag` run part of the tests, for a quick loop on the ones you are changing, or a short gate on each pull request with the whole suite at night:
+
+```console
+highbar run specs/ --suite Orders
+highbar run specs/ -k cancel -k refund
+highbar run specs/ --tag smoke
+```
+
+`--suite` takes a suite's name as written. `-k` takes a piece of `<suite>/<name>`, or of the test's `id`, and ignores case; it is not an expression. `--tag` takes a tag as written: a test has the `tags` of its suite and its own.
+
+```yaml
+agent:
+  start: "uv run python agent.py"
+  endpoint: "http://localhost:8000/chat"
+suites:
+  - name: Orders
+    tags: [orders]
+    tests:
+      - trigger: "Where is order 1042?"
+        tags: [smoke]
+        expect:
+          response:
+            contains: "1042"
+      - trigger: "Cancel order 1042"
+        expect:
+          function_calls:
+            - name: cancel_order
+```
+
+Here `--tag orders` runs both tests and `--tag smoke` only the first. Given more than once, each option picks any of its values, and given together, a test must match each option given. Every spec is still parsed and validated whole, so a typo anywhere stops the run. A spec with no test picked is left out: its agent does not start, nor its [`agent.llm_proxy`](/reference/spec-format#usage-counted-at-the-source-agent-llm-proxy), so it does not hold `--jobs` back.
+
+A run of part of the tests can pass whole, so it says what it left out. Its last line counts the tests, with each value quoted as a shell reads it, so `-k "cancel it"` shows as one value and the options can be pasted back:
+
+```console
+  ! part of the tests: 2 of 7 picked by -k 'cancel it' --tag smoke, 5 left out
+```
+
+Options that pick every test cut nothing, and print no line. When [`--max-cost`](#max-cost) or [`--max-errors`](#max-errors) stops the run, `left out` still counts only what the options cut, and the picked tests the stop did not let run are counted apart, before the stop's own message:
+
+```console
+  ! part of the tests: 2 of 4 picked by -k test1, 2 left out; of the 2 picked, 1 did not run: the run stopped
+```
+
+The [report](/reference/report) lists only the tests picked, and its `selection` holds the options and the same two numbers, also when nothing was left out. When tests were left out, the report's `complete` is `false`, even if every test picked ran, so a gate that runs `--tag smoke` is not read as the whole suite: [`highbar export braintrust`](/guides/exporting-results) needs `--partial` for it. The exit code is about the tests picked.
+
+A selection that picks no test stops the run before any agent starts, with exit code 2, since a run that checks nothing must not pass. So does a `--suite` that no spec has, or a `--tag` that no test has, with the closest name.
+
 ### `--max-cost`
 
-The accumulated cost is checked at the end of each test, across every spec of the run, so a test in progress always finishes, and the ceiling can be passed by what that test spends. Above the ceiling, not at it, the tests and specs left do not run. The agent highbar started is stopped, the results so far are kept, and the [report](/reference/report) says `stopped.reason: "budget_exceeded"`. The check also runs after the last test: a run that ended over its ceiling exits with 3, with every test in the report.
+The accumulated cost is checked at the end of each test, across every spec of the run, so a test in progress always finishes, and the ceiling can be passed by what that test spends. Above the ceiling, not at it, the tests and specs left do not run. The agent highbar started is stopped, the results so far are kept, and the [report](/reference/report) says `stopped.reason: "budget_exceeded"`. The check also runs after the last test: a run that ended over its ceiling exits with 3, with every test in the report. The message says which test the run stopped at and asks to raise the ceiling to run the rest. When nothing was left out, because the ceiling was passed only at the last test of the last spec or by what was read after it, it says only that the run went over its ceiling by the end of its last test.
 
 The ceiling has no currency of its own: each currency's sum is held against it separately, since costs in different currencies are not added. It sees only the costs it knows: a turn with no cost and currency cannot count, a run with one ends with a warning that it may have spent more, and an agent that reports no cost is never stopped.
+
+With [`agent.llm_proxy`](/reference/spec-format#usage-counted-at-the-source-agent-llm-proxy), the ceiling counts what the proxy read from each model call, at the provider's cost or the price table's, and an agent that reports `cost: 0` is stopped like any other. A model call it could not read makes the test an `error`, and the run ends with the warning that it may have spent more.
 
 A `turn` record with no test context, next to records that have one, belongs to no test, so it stays out of every total and budget. The ceiling depends on who started the agent. An agent highbar started can only be spending for this run, so the ceiling counts that cost, as it does a record tagged for no test of the run, and the message that stops the run says how much of the spend had no test context: that is why the totals can show less than what stopped it. An attached agent may be serving others, so the ceiling leaves that cost out, and the run ends with the same warning.
 
@@ -54,6 +109,36 @@ What ran stays as it ran: the executions before the stop keep their `error`, in 
 
 The message never shows the body of a reply, and a value from `${VAR}` in the endpoint is masked, as in every other message. `--max-errors 0` turns the stop off and runs every execution. When both stops apply, the first to come is the one reported: repeated errors stop the run in the middle of a test, and `--max-cost` is checked at its end.
 
+### `--jobs`
+
+With `--jobs N`, up to N tests are in flight at once, started in spec order. A spec with [`agent.llm_proxy`](/reference/spec-format#usage-counted-at-the-source-agent-llm-proxy) runs only with `--jobs 1`: its model calls carry no test id yet, and `--jobs` above 1 exits with code 2 before anything runs, unless `--suite` or `-k` leaves that spec out. Most of a test's time is the agent thinking, so N in flight divides the wall time by close to N. A test's phrasings, runs and turns still run one after the other, in one place: <code v-pre>{{previous.*}}</code>, `min_pass` and a conversation's turns depend on that order. Only the send, the wait for the reply's `turn` record with [`agent.reply: turn`](/guides/connecting-your-agent#an-agent-that-answers-later), and the wait for `settle_time` run side by side; the reading of the trace file and every verdict happen one at a time.
+
+With several tests in flight, the window a record falls in says nothing about whose it is, so records are counted by their correlation alone:
+
+- a record tagged for a test counts for that test, whichever read found it, and one that comes after its test's window closed is a late record, judged as with `--jobs 1`;
+- a record with no test context counts for no test. A test that checks what the agent recorded and has no record of its own is an `error`: `not observed: with --jobs, every record must carry agent.correlate (untagged records cannot be told apart)`. With `--jobs 1`, a window with nothing tagged counts for its test; with `--jobs N` it never does. An untagged call or usage also leaves unverified every test whose result it would change, in flight or already ended: tests end in any order, so a late one may be any of theirs. A test already reported is judged again, with a warning. Expect more `error`s than with `--jobs 1` from an agent that tags only some of its records.
+- a trace line that cannot be read leaves unverified every test in flight when it was read, since it may be any of theirs, and every test that ended with a budget, as `--jobs 1` does for the test before. Read after the last test, it leaves every test unverified.
+- a record that a test's session setup makes the agent write, tagged for that test, counts for it, though the test has sent nothing yet.
+
+So tag every record before using `--jobs`: `highbar.asgi.Middleware`, or `hb.turn(test=...)` around each message (see [connecting your agent](/guides/connecting-your-agent#tag-each-message-with-its-test)).
+
+The results reach the terminal and the [report](/reference/report) in spec order, as with `--jobs 1`, each once the tests before it are done. A warning can come before the result of the test it is about.
+
+Session hooks run in the test's own place, so up to N setups and teardowns can run at once, and the setup of one test can come before the teardown of another. A command or HTTP hook runs as N copies. Python hooks are called one at a time, but whatever they keep between calls must not assume one test at a time, and must be thread-safe. `agent.run`'s setup and teardown still run once, before and after all the tests.
+
+The stops start no more tests:
+
+- `--max-cost` is checked as each test ends. The tests already in flight finish, so a run can go past the ceiling by what up to N−1 tests spend. The message says how many tests were in flight and how much the run spent over the ceiling:
+
+  When every test of the run had already started, nothing was left out, and the message ends with `with no test left to run` instead of asking to raise the ceiling.
+
+  ```console
+    ✗ --max-cost 0.2: the run spent 0.25 USD by the end of 't1', so it started no more tests; the 2 tests in flight then finished, and the run spent 0.75 USD in all, 0.55 USD over the ceiling; raise the ceiling to run the rest
+  ```
+
+- `--max-errors` counts executions in the order they end. Once it stops the run, the tests in flight stop after their current execution, as the test in progress does with `--jobs 1`, and only the first stop's message is kept.
+- Ctrl-C (or SIGTERM) waits for the messages in flight, within `agent.timeout`, then stops the agent and runs `agent.run`'s teardown as with `--jobs 1`. The tests that ended are in the report; the ones it cut are not.
+
 ## `highbar validate [SPEC_PATH]`
 
 Parses and validates specs without running anything: unknown keys, wrong types, invalid regular expressions, tests that check nothing, and a `min_pass` above a test's runs, whether the test sets it or takes it from `defaults.min_pass`. One line per spec, `✓` or `✗` with the reason.
@@ -78,6 +163,18 @@ Compares two groups of runs test by test. Each `PATH` is a `--report json=` file
 - `--report json=FILE`: the comparison as JSON.
 
 It exits 2 when a report cannot be read, a folder holds no report, or no test is in every report with the same definition.
+
+## `highbar export braintrust REPORT --project NAME`
+
+Sends a finished run's `--report json=` file to Braintrust as an experiment, one event per execution, scored `highbar` (1 passed, 0 failed, `null` error) and `highbar_verified` (1 passed or failed, 0 error). The key is read from `BRAINTRUST_API_KEY`. See [exporting results](/guides/exporting-results).
+
+- `--project NAME`: the Braintrust project; created if it is not there.
+- `--experiment NAME`: the experiment. Default: the report file's name and the run's start, such as `run 2026-11-16T12:00:00.250Z`.
+- `--api-key-env VAR`: read the key from `VAR` instead.
+- `--api-url URL`: the Braintrust API. Default `https://api.braintrust.dev`.
+- `--partial`: send a run that stopped before every test ran (`complete: false`), marked as partial in the experiment's metadata.
+
+It exits 2, sending nothing, for a file that is not a highbar JSON report, an unknown `schema_version`, a run that did not finish (`exit_code: null`), a run that stopped before every test ran without `--partial`, or a key that is missing, empty, or not printable ASCII once trimmed. It exits 1 when Braintrust refuses a request after three retries of a `429` or a `5xx`, and says how many events were sent; sending again is safe.
 
 ## `highbar redteam SPEC_PATH`
 

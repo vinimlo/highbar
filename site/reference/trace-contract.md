@@ -103,12 +103,33 @@ One per call, a failed one or a fallback included. Every field is optional; olde
 | `input_tokens`, `output_tokens`, `cache_tokens` | integers | What the call used. Not added to `usage` or to any budget: the `turn`'s `usage` stays the one count, so nothing counts twice. |
 | `latency_ms` | number | How long the call took. |
 | `error` | string | Why the call failed. Absent, `null`, `false` or `""`: it did not. |
+| `source` | string | Who wrote the record: `"proxy"` for highbar's LLM proxy. Absent: the agent. |
+| `read` | boolean | Whether the writer read the call's usage whole. `false` says it saw the call and its count is not whole; absent, the writer did not say. Anything but `true`, `false` or `null` makes the line unreadable. |
+| `unread` | string | Why the usage was not read, when `read` is `false`. |
+| `cost`, `currency` | number, string | What the provider said the call cost, such as OpenRouter's `usage.cost` (in `USD`). |
+| `call` | string | The proxy's: `"model"` for a call to a model endpoint, read or not, and `"other"` for one it passed on. |
 
 It goes to a test by its `context`, like a `tool` record, and it is proof that the agent handled the message. One recorded after its test's window closed still counts for that test, which is checked again. [`expect.llm`](/guides/assertions#calls-to-the-model-llm) checks these records.
 
 ```json
 {"v": 1, "type": "llm", "ts": 1792983750.101, "model": "deepseek-flash", "provider": "openrouter", "attempt": 2, "fallback_from": "gpt-4o-mini", "roles": ["system", "user", "system"], "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}
 ```
+
+### Records from highbar's LLM proxy
+
+highbar's LLM proxy sits between the agent and its model provider, passes every request and reply through unchanged, and writes one `llm` record per call with `"source": "proxy"`. It reads the usage the provider reports: OpenAI-compatible `chat/completions` and `responses` (OpenRouter, DeepSeek and local servers included) and Anthropic `messages`, streamed or not. `input_tokens` is the whole input, cached tokens included, as in a `turn`'s `usage`: for Anthropic it adds `cache_read_input_tokens` and `cache_creation_input_tokens` to `input_tokens`, and `cache_tokens` is `cache_read_input_tokens`. `model` is the one the reply names, or the one the request asked for when the reply names none. The test context is the request's `X-Highbar-Test` header, when it has one.
+
+```json
+{"v": 1, "type": "llm", "ts": 1792983750.301, "source": "proxy", "model": "gpt-4o-mini-2024-07-18", "provider": "openai", "input_tokens": 1000, "output_tokens": 200, "cache_tokens": 800, "call": "model", "read": true, "latency_ms": 812.4, "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}
+```
+
+A call whose usage it could not read is recorded all the same, with `"read": false` and the reason in `unread`. That is a stream that ended without usage, a reply without usage (a 5xx, for one), a path or a provider whose format the proxy does not read (passed through as it is, with `"call": "other"`, and only the method and the first segment of its path in `unread`, so an id further on stays out of the trace), an upstream it could not reach, and a reply cut off before its end. Its token fields are left out, or hold only what was read: an unread call is a count that is not whole, never zero tokens. The one exception is a request the provider rejected with a 4xx and no usage, like a 429: it is not billed, so it is recorded as read, with `0` tokens and its `error`.
+
+```json
+{"v": 1, "type": "llm", "ts": 1792983751.020, "source": "proxy", "model": "gpt-4o-mini-2024-07-18", "provider": "openai", "call": "model", "read": false, "unread": "the stream ended without usage", "latency_ms": 1301.7}
+```
+
+For an OpenAI chat stream that does not set `stream_options.include_usage`, the proxy sets it to `true`, and asks for the stream uncompressed. It reads the usage from the chunk the upstream adds for it, the one with `"choices": []`, and does not forward that chunk, so the agent gets the stream it would get directly, `data: [DONE]` included. A stream that sets `include_usage` itself gets that chunk as usual, and one that sets it to `false` is sent as it is and recorded unread. The proxy never logs a header, a URL or a body, and never writes a key or a body to the trace.
 
 ## `retrieval`: what entered the prompt
 
@@ -167,7 +188,32 @@ Write it when the process exits. A `bye` with the `pid` of the file's last `hell
 
 ## Matching records to a test
 
-Each test execution sends its id in the `X-Highbar-Test` header. A writer copies it into `context.test` of every record made while handling that request. highbar keeps the records whose `context` matches `agent.correlate` (by default, `test`); numbers and text that read the same match, so `42` matches `"42"`.
+Each test execution sends its id in the `X-Highbar-Test` header (and, when highbar reads [OpenTelemetry spans](#opentelemetry-spans-otlp), as the trace id of a `traceparent`). A writer copies it into `context.test` of every record made while handling that request. highbar keeps the records whose `context` matches `agent.correlate` (by default, `test`); numbers and text that read the same match, so `42` matches `"42"`.
+
+## OpenTelemetry spans (OTLP)
+
+With `agent.traces.format: otlp`, the file holds OpenTelemetry spans instead: one OTLP/JSON `ExportTraceServiceRequest` per line (`resourceSpans[].scopeSpans[].spans[]`), as the Collector's `file` exporter writes it. The guide is [OpenTelemetry traces](/guides/opentelemetry). It is read by offset like this contract, and a line that is not valid JSON, or a tool or agent span that cannot be read, is an error for the test that read it, naming the line. Lines with logs or metrics and spans of other kinds are skipped.
+
+The mapping is versioned in highbar's code (`OTLP_MAPPING_VERSION`, now `0`). It follows OpenTelemetry's GenAI semantic conventions as published in Development status, which may still change, plus OpenInference's span kinds. It reads only the attributes in this table, and the span's `traceId`, start and end times and status:
+
+| Record | GenAI conventions | OpenInference |
+|---|---|---|
+| a `tool` record | a span with `gen_ai.operation.name` = `execute_tool` | `openinference.span.kind` = `TOOL` |
+| `fn` | `gen_ai.tool.name`, else the span name after `execute_tool ` | `tool.name`, else the span name |
+| `args` | `gen_ai.tool.call.arguments`, a JSON object (as text or as a map) | `input.value` |
+| `result` | `gen_ai.tool.call.result`; text that is JSON is parsed | `output.value` |
+| `error` | status `ERROR` (its message), or `error.type` | the same |
+| `started_at`, `ended_at` | `startTimeUnixNano`, `endTimeUnixNano`; unknown when missing, never 0 | the same |
+| a `turn` record | `gen_ai.operation.name` = `invoke_agent` | `openinference.span.kind` = `AGENT` |
+| `response` | the text parts of the last assistant message in `gen_ai.output.messages` | `output.value` |
+| `usage.input_tokens`, `output_tokens` | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | `llm.token_count.prompt`, `llm.token_count.completion` |
+| `usage.model` | `gen_ai.response.model`, else `gen_ai.request.model` | `llm.model_name` |
+| `usage.provider` | `gen_ai.provider.name`, else `gen_ai.system` | `llm.provider` |
+| `context.test` | the span's `traceId` | the same |
+
+Each message highbar sends carries a W3C `traceparent` whose trace id is the test execution's id, so `context.test` is the test a span belongs to. A span whose trace id highbar did not send in the run (a tool run in a worker that started a new root trace) has no test context: it is an untagged record, and every test it would change is an `error`. A tool span without arguments was exported with content capture off: a `params` check on it is an `error`, and so is a `returns` check on one without a result, and an `ordered` check on a span without its times. `chat` and `LLM` spans (the `llm` record) and `RETRIEVER` spans (the `retrieval` record) are not read in version 0.
+
+Nothing in an OTLP file declares tools: the spec lists them in `agent.traces.tools`, which takes the place of the `tools` record. Without it, a test whose pass rests on the absence of a span (`forbid`, `function_calls: []`, `exclusive`) is an `error`. See [list the tools](/guides/opentelemetry#list-the-tools).
 
 ## A reference emitter
 

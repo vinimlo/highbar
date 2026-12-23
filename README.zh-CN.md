@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=8dc8f4cf21bb commit=6ef4ffc -->
+<!-- source: README.md sha256=1fc05303d2a1 commit=9a64733 -->
 
-> 本文译自英文 [README.md](README.md) 在提交 6ef4ffc 时的版本，两者如有出入，以英文版为准。
+> 本文译自英文 [README.md](README.md) 在提交 9a64733 时的版本，两者如有出入，以英文版为准。
 
 <div align="center">
 
@@ -42,7 +42,7 @@ pip install "highbar[quickstart]" && highbar init && highbar run
 
 ## 快速开始
 
-需要 Python 3.12 或更高版本。`highbar init` 会在当前目录写入一个小型客服 Agent（FastAPI，不用 LLM）及其 spec，`highbar run` 会用 PATH 中的 `python` 启动它。所以请在虚拟环境和空目录中操作。
+需要 Python 3.11 或更高版本。`highbar init` 会在当前目录写入一个小型客服 Agent（FastAPI，不用 LLM）及其 spec，`highbar run` 会用 PATH 中的 `python` 启动它。所以请在虚拟环境和空目录中操作。
 
 ```console
 python3 -m venv .venv
@@ -59,7 +59,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -138,7 +138,7 @@ suites:
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders

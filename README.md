@@ -46,7 +46,7 @@ pip install "highbar[quickstart]" && highbar init && highbar run
 
 ## Quick start
 
-You need Python 3.12 or newer. `highbar init` writes a small support agent (FastAPI, no LLM)
+You need Python 3.11 or newer. `highbar init` writes a small support agent (FastAPI, no LLM)
 and its spec into the current directory, and `highbar run` starts it with the `python` on
 your PATH. So work in a virtual environment and an empty directory.
 
@@ -65,7 +65,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -151,7 +151,7 @@ repeats the card number back.
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders

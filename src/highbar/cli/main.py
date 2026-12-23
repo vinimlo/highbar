@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import os
 import signal
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from functools import partial
@@ -24,9 +25,26 @@ from highbar.engine.parser import parse_spec
 from highbar.engine.run_spec import load_session_hooks, run_spec
 from highbar.engine.runs import check_runs
 from highbar.engine.schema import SpecError
+from highbar.engine.selection import SelectionError, select, selection_of
 from highbar.engine.session import SessionError, SessionHooks
 from highbar.engine.streak import DEFAULT_MAX_ERRORS, ErrorStreak
 from highbar.engine.usage import add_costs, add_up
+from highbar.export.braintrust import (
+    DEFAULT_API_URL,
+    DEFAULT_KEY_ENV,
+    Client,
+    ExportFailed,
+    KeyRefused,
+    ReportRefused,
+    build_events,
+    experiment_metadata,
+    experiment_name,
+    export,
+    partial_note,
+    read_key,
+    read_report,
+    url_problem,
+)
 from highbar.reporters.json_report import JsonReport, ReportError
 from highbar.reporters.junit_report import JUnitReport
 from highbar.reporters.markdown_report import MarkdownReport
@@ -93,6 +111,37 @@ def _total(summaries: list[RunSummary]) -> RunSummary:
     )
 
 
+# Options that can be given more than once take a list, so they are built here and not
+# in the signature (ruff B008), as typer documents.
+_SUITE = typer.Option(
+    None,
+    "--suite",
+    metavar="NAME",
+    help=(
+        "Run only the suites with this name. Given more than once, any of them; with -k "
+        "or --tag, a test must match each."
+    ),
+)
+_TAG = typer.Option(
+    None,
+    "--tag",
+    metavar="NAME",
+    help=(
+        "Run only the tests with this tag, their suite's or their own. Given more than "
+        "once, any of them; with --suite or -k, a test must match each."
+    ),
+)
+_KEYWORD = typer.Option(
+    None,
+    "-k",
+    metavar="TEXT",
+    help=(
+        "Run only the tests whose <suite>/<name> or id contains TEXT, ignoring case. "
+        "Given more than once, any of them; with --suite or --tag, a test must match each."
+    ),
+)
+
+
 @app.command()
 def run(
     spec_path: str = typer.Argument(
@@ -156,6 +205,19 @@ def run(
             f"{EXIT_REPEATED_ERRORS}."
         ),
     ),
+    jobs: int = typer.Option(
+        1,
+        "--jobs",
+        metavar="N",
+        help=(
+            "Run up to N tests at once, each with its own messages in order. Every trace "
+            "record must then carry agent.correlate: a test whose records have none is an "
+            "error. Results are shown in spec order."
+        ),
+    ),
+    suite: list[str] | None = _SUITE,
+    keyword: list[str] | None = _KEYWORD,
+    tag: list[str] | None = _TAG,
 ) -> None:
     """Run behavior tests against your agent."""
     paths = _discover_specs(spec_path)
@@ -169,6 +231,10 @@ def run(
             keep_traces=keep_traces,
             max_cost=max_cost,
             max_errors=max_errors,
+            jobs=jobs,
+            suites=suite or (),
+            keywords=keyword or (),
+            tags=tag or (),
         )
     except KeyboardInterrupt:
         # Anywhere in the run, parsing and hooks included. If an agent was up, the
@@ -272,6 +338,10 @@ def _run_all(
     keep_traces: bool,
     max_cost: float | None = None,
     max_errors: int = DEFAULT_MAX_ERRORS,
+    jobs: int = 1,
+    suites: Sequence[str] = (),
+    keywords: Sequence[str] = (),
+    tags: Sequence[str] = (),
 ) -> int:
     """Run every spec and return the exit code.
 
@@ -293,6 +363,11 @@ def _run_all(
         console.print(f"[red]{message}[/red]")
         return _stopped(report, "usage_error", message, EXIT_UNRUNNABLE)
 
+    if jobs < 1:
+        message = "--jobs must be a whole number of at least 1."
+        console.print(f"[red]{message}[/red]")
+        return _stopped(report, "usage_error", message, EXIT_UNRUNNABLE)
+
     if not paths:
         console.print("[red]No spec files found.[/red]")
         return _stopped(report, "no_specs", "No spec files found.", EXIT_UNRUNNABLE)
@@ -305,9 +380,28 @@ def _run_all(
     specs = _parse_all(paths, runs=runs, failures=failures)
     if specs is None:
         return _stopped(report, "spec_invalid", "; ".join(failures), EXIT_UNRUNNABLE)
+    # Before the selection: a spec left out still lends its ${VAR} values to the masks.
     specs = _sharing_secrets(specs)
+    # --suite, -k and --tag: the specs are whole above, so a typo anywhere still stops it.
+    try:
+        picked = select(specs, suites=suites, keywords=keywords, tags=tags)
+    except SelectionError as e:
+        console.print(f"  [red]\u2717[/red] {escape(str(e))}", soft_wrap=True)
+        return _stopped(report, "usage_error", str(e), EXIT_UNRUNNABLE)
+    selection = selection_of(specs, picked, suites=suites, keywords=keywords, tags=tags)
+    specs = picked
+    # After the selection: a spec left out starts no agent and no proxy.
+    proxied = [path for path, spec in specs if spec.agent.llm_proxy]
+    if jobs > 1 and proxied:
+        message = (
+            f"--jobs {jobs} cannot run with agent.llm_proxy ({', '.join(proxied)}): the "
+            "agent's model calls carry no test id yet, so with more than one test in "
+            "flight the proxy could not tell whose call it saw. Run it with --jobs 1"
+        )
+        console.print(f"[red]{escape(message)}[/red]")
+        return _stopped(report, "usage_error", message, EXIT_UNRUNNABLE)
     if report is not None:
-        report.plan(specs)
+        report.plan(specs, selection)
     # Python session hooks are imported before any agent starts, like the specs parsed.
     hooks = _load_all_hooks(specs, failures)
     if hooks is None:
@@ -323,7 +417,7 @@ def _run_all(
     current = ""
     try:
         with _terminate_as_exit():
-            for current, spec in specs:
+            for index, (current, spec) in enumerate(specs):
                 summaries.append(
                     run_spec(
                         current,
@@ -339,6 +433,9 @@ def _run_all(
                         spent_untagged=_spent_untagged(summaries),
                         max_errors=max_errors or None,
                         streak=streak,
+                        jobs=jobs,
+                        # A stop leaves the specs after this one out (HB-33).
+                        more_after=index < len(specs) - 1,
                     )
                 )
                 # Either stop is the whole run's, so the specs left do not start either.
@@ -368,10 +465,17 @@ def _run_all(
     total = _total(summaries)
     if len(summaries) > 1:
         console.print(f"  Total: {format_summary(total, styled=True)}\n")
+    last = summaries[-1] if summaries else None
+    # A run of part of the tests can be all green: the last lines say the rest did not run.
+    # A stop's own unrun tests are counted apart: its message, below, says why.
+    if selection is not None:
+        stopped = last is not None and last.stopped is not None
+        line = selection.line(not_run=selection.picked - total.total if stopped else 0)
+        if line is not None:
+            console.print(f"  [yellow]![/yellow] {escape(line)}", soft_wrap=True)
 
     # Before the tests' verdict: a run that was cut short is not a verdict on the agent.
     # The message is the runner's, with every value from ${VAR} already masked.
-    last = summaries[-1] if summaries else None
     if last is not None and last.stopped is not None:
         console.print(f"  [red]✗[/red] {escape(last.stopped)}", soft_wrap=True)
         if last.stop_reason == REPEATED_ERRORS:
@@ -524,6 +628,81 @@ def compare(
         write_json(report.removeprefix("json="), rows, base, head)
     worse = any(row.verdict == "worse" for row in rows)
     raise typer.Exit(EXIT_FAILED if fail_on_regression and worse else EXIT_OK)
+
+
+export_app = typer.Typer(
+    help="Send a finished run's results (a --report json= file) to another tool.",
+    no_args_is_help=True,
+)
+app.add_typer(export_app, name="export")
+
+
+@export_app.command("braintrust")
+def export_braintrust(
+    report_path: Annotated[
+        str, typer.Argument(metavar="REPORT", help="A --report json= file of a finished run.")
+    ],
+    project: Annotated[
+        str, typer.Option("--project", help="The Braintrust project; created if it is not there.")
+    ],
+    experiment: Annotated[
+        str | None,
+        typer.Option(
+            "--experiment",
+            help="The experiment to send to. Default: the report's file name and start time.",
+        ),
+    ] = None,
+    api_key_env: Annotated[
+        str,
+        typer.Option("--api-key-env", metavar="VAR", help="The variable that holds the API key."),
+    ] = DEFAULT_KEY_ENV,
+    api_url: Annotated[
+        str, typer.Option("--api-url", metavar="URL", help="The Braintrust API to send to.")
+    ] = DEFAULT_API_URL,
+    partial: Annotated[
+        bool,
+        typer.Option(
+            "--partial",
+            help="Export a run that stopped before every test ran (complete: false), "
+            "marked as partial. Without it, such a report exits 2.",
+        ),
+    ] = False,
+) -> None:
+    """Send a run's results to Braintrust: one experiment event per execution."""
+    path = Path(report_path)
+    try:
+        body = read_report(path, partial=partial)
+        events = build_events(body)
+        if not project.strip():
+            raise ReportRefused("--project needs the name of a Braintrust project")
+        if (problem := url_problem(api_url)) is not None:
+            raise ReportRefused(problem)
+        key = read_key(api_key_env, os.environ.get(api_key_env))
+    except (ReportRefused, KeyRefused) as e:
+        console.print(f"  [red]\u2717[/red] {escape(str(e))}", soft_wrap=True)
+        raise typer.Exit(EXIT_UNRUNNABLE) from None
+    name = experiment or experiment_name(path, body)
+    client = Client(api_url, key, api_key_env)
+    try:
+        export(events, client, project=project, experiment=name, metadata=experiment_metadata(body))
+    except ExportFailed as e:
+        console.print(
+            f"  [red]\u2717[/red] Braintrust: {escape(e.reason)}. {e.sent} of {e.total} events "
+            f"sent, {e.total - e.sent} not sent; sending again is safe, each event keeps its id",
+            soft_wrap=True,
+        )
+        raise typer.Exit(EXIT_FAILED) from None
+    finally:
+        client.close()
+    scores = [event["scores"]["highbar"] for event in events]
+    console.print(
+        f"  Sent {len(events)} events to Braintrust, project {escape(project)}, experiment "
+        f"{escape(name)}: {scores.count(1)} passed, {scores.count(0)} failed, "
+        f"{scores.count(None)} error (score null).",
+        soft_wrap=True,
+    )
+    if (note := partial_note(body)) is not None:
+        console.print(f"  [yellow]![/yellow] {escape(note)}.", soft_wrap=True)
 
 
 @app.command()

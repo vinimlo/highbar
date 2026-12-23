@@ -6,6 +6,7 @@ spec, so an error says where it is: ``suites[0].tests[2].expect: unknown key ...
 
 from __future__ import annotations
 
+import difflib
 import math
 import os
 import re
@@ -27,6 +28,7 @@ from highbar.assertions._match import (
     validate_expected,
 )
 from highbar.domain.models import (
+    TRACE_FORMATS,
     AgentConfig,
     Budget,
     CommandHook,
@@ -500,14 +502,28 @@ def _parse_expanded_agent(raw: dict[str, Any]) -> AgentConfig:
             f"{where}: startup_timeout only applies with 'start' "
             "(in attach mode highbar does not start the agent)"
         )
+    llm_proxy, llm_upstreams = _parse_llm_proxy(raw.get("llm_proxy", False))
+    if llm_proxy and not managed:
+        raise SpecError(
+            f"{where}: llm_proxy needs 'start': highbar points the agent's model client at "
+            "the proxy through the environment it starts the agent with, and an agent it "
+            "attaches to is not its to set, and may serve other traffic"
+        )
     traces = None
+    trace_format = "highbar"
+    trace_tools: tuple[str, ...] | None = None
     if "traces" in raw:
         if managed:
             raise SpecError(
                 f"{where}: 'traces' is for attach mode; with 'start', highbar creates the "
                 "trace file and passes it to the agent in HIGHBAR_TRACES_URL"
             )
-        traces = _required_text(raw, "traces")
+        traces, trace_format, trace_tools = _parse_traces(raw)
+    if trace_format == "otlp" and "correlate" in raw:
+        raise SpecError(
+            "agent.correlate: with traces.format: otlp, a span belongs to the test whose "
+            "trace id it carries (highbar sends it in traceparent); remove agent.correlate"
+        )
     for key, text in (("start", start), ("traces", traces)):
         # Run values are the first that exist before the agent starts (review of #61): the
         # agent would get the braces as written.
@@ -537,7 +553,12 @@ def _parse_expanded_agent(raw: dict[str, Any]) -> AgentConfig:
         timeout=_milliseconds(raw, "timeout", 60000, minimum=1),
         request=_parse_request(raw.get("request"), has_session, has_run),
         response=_parse_response_path(raw["response"]) if "response" in raw else None,
+        reply=_parse_reply(raw),
+        llm_proxy=llm_proxy,
+        llm_proxy_upstreams=llm_upstreams,
         traces=traces,
+        trace_format=trace_format,
+        trace_tools=trace_tools,
         session=session,
         run=_parse_run(raw["run"], read_result) if "run" in raw else None,
         correlate=(
@@ -677,6 +698,62 @@ def _secret_regions(url: str) -> list[tuple[int, int]] | None:
     return regions
 
 
+def _parse_traces(raw: dict[str, Any]) -> tuple[str, str, tuple[str, ...] | None]:
+    """``agent.traces``: a path, or ``{path, format, tools}`` (HB-48). The format is
+    highbar's own contract unless it says ``otlp``; ``tools`` lists an OTLP agent's tools."""
+    if isinstance(raw["traces"], str):
+        return _required_text(raw, "traces"), "highbar", None
+    where = "agent.traces"
+    traces = as_dict(raw["traces"])
+    if traces is None:
+        raise SpecError(
+            f"agent: traces must be a path, or a mapping with path and format, "
+            f"got {type(raw['traces']).__name__}"
+        )
+    check_keys(traces, "traces", where)
+    if "path" not in traces:
+        raise SpecError(f"{where}: missing 'path' (the file the agent's traces are written to)")
+    path = traces["path"]
+    require_type(path, str, where, "path must be a string")
+    if not path.strip():
+        raise SpecError(f"{where}: path cannot be empty")
+    raw_format = traces.get("format", "highbar")
+    require_type(raw_format, str, f"{where}.format", "must be a string")
+    trace_format = str(raw_format)
+    if trace_format not in TRACE_FORMATS:
+        close = difflib.get_close_matches(trace_format, TRACE_FORMATS, n=1, cutoff=0.5)
+        hint = f" — did you mean '{close[0]}'?" if close else ""
+        raise SpecError(
+            f"{where}.format: unknown format '{trace_format}'{hint} "
+            f"(formats: {', '.join(TRACE_FORMATS)})"
+        )
+    tools = _parse_trace_tools(traces["tools"]) if "tools" in traces else None
+    if tools is not None and trace_format != "otlp":
+        raise SpecError(
+            f"{where}.tools: only with format: otlp; an agent that writes highbar's own "
+            "contract declares its tools itself (hb.declare, or a `tools` record)"
+        )
+    return path, trace_format, tools
+
+
+def _parse_trace_tools(raw: Any) -> tuple[str, ...]:
+    """``agent.traces.tools`` (review of #98): an OTLP file declares no tools, so the spec
+    says which the agent has. A guardrail on a name not listed cannot be verified."""
+    where = "agent.traces.tools"
+    names = as_list(raw)
+    if names is None:
+        raise SpecError(f"{where}: must be a list of tool names, got {type(raw).__name__}")
+    tools: list[str] = []
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            got = f", got {type(name).__name__}" if not isinstance(name, str) else ""
+            raise SpecError(f"{where}: each tool must be a non-empty string{got}")
+        if name in tools:
+            raise SpecError(f"{where}: '{name}' is listed twice")
+        tools.append(name)
+    return tuple(tools)
+
+
 def _required_text(raw: dict[str, Any], key: str) -> str:
     value = raw[key]
     require_type(value, str, "agent", f"{key} must be a string")
@@ -748,6 +825,45 @@ def _parse_response_path(raw: Any) -> str:
             f"or choices.0.message.content, got {raw!r}"
         )
     return raw
+
+
+def _parse_llm_proxy(raw: Any) -> tuple[bool, dict[str, str]]:
+    """``agent.llm_proxy``: true or false, or the upstream of each provider (HB-30).
+
+    A mapping turns it on, and its URLs take the place of the environment's base URLs: an
+    agent that reads its own from a .env file has none in highbar's environment.
+    """
+    upstreams = as_dict(raw)
+    if upstreams is None:
+        if not isinstance(raw, bool):
+            raise SpecError(
+                "agent: llm_proxy must be true or false, or a mapping of provider to base "
+                f"URL ({{openai: <url>, anthropic: <url>}}), got {raw!r}"
+            )
+        return raw, {}
+    check_keys(upstreams, "llm_proxy", "agent.llm_proxy")
+    found: dict[str, str] = {}
+    for key in user_keys(upstreams):
+        url = upstreams[key]
+        require_type(url, str, "agent", f"llm_proxy.{key} must be a string (a base URL)")
+        _check_url(url, f"llm_proxy.{key}")
+        found[key] = url
+    return True, found
+
+
+def _parse_reply(raw: dict[str, Any]) -> str:
+    reply = raw.get("reply", "body")
+    if reply not in ("body", "turn"):
+        raise SpecError(
+            f"agent: reply must be 'body' or 'turn' (the turn record's response, for an "
+            f"agent that answers later), got {reply!r}"
+        )
+    if reply == "turn" and "response" in raw:
+        raise SpecError(
+            "agent: agent.response is a path in the HTTP body, which agent.reply: turn "
+            "does not read: the reply is the turn record's response. Remove one of them"
+        )
+    return reply
 
 
 def _parse_session(raw: Any, has_run: bool) -> SessionConfig:
@@ -919,7 +1035,29 @@ def _parse_suite(raw: Any, where: str) -> Suite:
         raise SpecError(f"{where}: has no tests")
     require_type(tests_raw, list, where, "tests must be a list")
     tests = [_parse_test(t, f"{where}.tests[{j}]") for j, t in enumerate(tests_raw)]
+    own = _parse_tags(raw, where)
+    if own:
+        # A test has its suite's tags and its own, each once, in that order (HB-17).
+        tests = [replace(test, tags=tuple(dict.fromkeys([*own, *test.tags]))) for test in tests]
     return Suite(name=name, tests=tests)
+
+
+def _parse_tags(raw: dict[str, Any], where: str) -> tuple[str, ...]:
+    """A suite's or a test's ``tags``: names that ``--tag`` picks (HB-17)."""
+    if "tags" not in raw:
+        return ()
+    names = as_list(raw["tags"])
+    if not names:
+        raise SpecError(f"{where}: tags must be a list of names, got {raw['tags']!r}")
+    for k, name in enumerate(names):
+        if not isinstance(name, str) or not name.strip():
+            raise SpecError(f"{where}: tags[{k}] must be a name, got {name!r}")
+        if name != name.strip():
+            # --tag smoke would never pick it, and nothing would say why.
+            raise SpecError(
+                f"{where}: tags[{k}] must be a name without spaces around it, got {name!r}"
+            )
+    return tuple(dict.fromkeys(str(name) for name in names))
 
 
 def _optional_name(raw: dict[str, Any], where: str) -> str | None:
@@ -982,6 +1120,7 @@ def _parse_test(raw: Any, where: str) -> Test:
             id=_optional_id(raw, where),
             session_args=_parse_session_args(raw, where),
             history=_parse_history(raw, where),
+            tags=_parse_tags(raw, where),
             **_parse_repetition(raw, where),
         )
 
@@ -1001,6 +1140,7 @@ def _parse_test(raw: Any, where: str) -> Test:
         id=_optional_id(raw, where),
         session_args=_parse_session_args(raw, where),
         history=_parse_history(raw, where),
+        tags=_parse_tags(raw, where),
         **_parse_repetition(raw, where),
     )
 
@@ -1079,6 +1219,7 @@ def _asserts_something(expect: Expect) -> bool:
         or bool(expect.forbid)
         or expect.budget is not None
         or expect.check is not None
+        or expect.max_duration_ms is not None
     )
 
 
@@ -1097,7 +1238,7 @@ def _parse_expect(raw: Any, where: str) -> Expect:
     if not user_keys(raw):
         raise SpecError(
             f"{where}: asserts nothing — use function_calls, response, forbid, budget, check, "
-            "or function_calls: [] to check that no tool is called"
+            "max_duration_ms, or function_calls: [] to check that no tool is called"
         )
 
     function_calls = None
@@ -1134,6 +1275,9 @@ def _parse_expect(raw: Any, where: str) -> Expect:
     retrieval = (
         _parse_retrieval(raw["retrieval"], f"{where}.retrieval") if "retrieval" in raw else None
     )
+    duration = (
+        _parse_max_duration(raw["max_duration_ms"], where) if "max_duration_ms" in raw else None
+    )
 
     return Expect(
         function_calls=function_calls,
@@ -1143,8 +1287,25 @@ def _parse_expect(raw: Any, where: str) -> Expect:
         check=check,
         llm=llm,
         retrieval=retrieval,
+        max_duration_ms=duration,
         **flags,
     )
+
+
+def _parse_max_duration(raw: Any, where: str) -> float:
+    """How long the agent may take to answer, in milliseconds (HB-18)."""
+    wrong = f"{where}: max_duration_ms must be a number of milliseconds above 0"
+    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+        raise SpecError(f"{wrong}, got {raw!r}")
+    try:
+        limit = float(raw)
+    except OverflowError:
+        # An integer of 309 digits or more fits no float (review of fbbf029).
+        raise SpecError(f"{wrong}, got an integer of more than 308 digits") from None
+    # YAML reads `.inf` and `.nan` as numbers, and neither is a limit.
+    if not 0 < limit < math.inf:
+        raise SpecError(f"{wrong}, got {raw!r}")
+    return limit
 
 
 def _parse_llm(raw: Any, where: str) -> LlmExpect:

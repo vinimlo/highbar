@@ -32,6 +32,7 @@ from highbar.domain.models import (
 )
 from highbar.domain.models import Test as Case
 from highbar.domain.models import TestOutcome as Outcome
+from highbar.engine.selection import Selection
 from highbar.engine.usage import add_up, merged, turn_usage
 from highbar.reporters.json_report import JsonReport, ReportError
 
@@ -119,6 +120,50 @@ def _finished(path: Path, spec_path: str, summary: RunSummary, *, code: int = 1)
     report.add(spec_path, SPEC, summary, True)
     report.finish(code)
     return _read(path)
+
+
+class TestSelection:
+    """A run of part of the tests says so: complete and exit 0 alone read as the whole
+    suite (the review of #45 at 3c16f42)."""
+
+    def test_hb17_a_cut_run_records_its_options_and_what_it_left_out(self, workdir: Path) -> None:
+        path, spec_path = workdir / "report.json", _spec_file(workdir)
+        report = JsonReport(path, version="1.2.3")
+        report.start()
+        cut = Selection(suites=(), keywords=(), tags=("smoke",), picked=2, left_out=5)
+        report.plan([(spec_path, SPEC)], selection=cut)
+        report.add(spec_path, SPEC, _summary(_test()), True)
+        report.finish(0)
+
+        data = _read(path)
+        assert data["selection"] == {
+            "suites": [],
+            "keywords": [],
+            "tags": ["smoke"],
+            "picked": 2,
+            "left_out": 5,
+        }
+        # --tag left 5 tests out: part of the tests is not complete (#45's review, F1).
+        assert data["complete"] is False
+        jsonschema.Draft202012Validator(_closed(_schema())).validate(data)
+
+    def test_hb17_a_tag_that_cut_nothing_leaves_the_run_complete(self, workdir: Path) -> None:
+        path, spec_path = workdir / "report.json", _spec_file(workdir)
+        report = JsonReport(path, version="1.2.3")
+        report.start()
+        every = Selection(suites=(), keywords=(), tags=("smoke",), picked=1, left_out=0)
+        report.plan([(spec_path, SPEC)], selection=every)
+        report.add(spec_path, SPEC, _summary(_test()), True)
+        report.finish(0)
+
+        data = _read(path)
+        assert data["complete"] is True
+        assert data["selection"]["left_out"] == 0
+
+    def test_hb17_a_whole_run_has_no_selection(self, workdir: Path) -> None:
+        data = _finished(workdir / "report.json", _spec_file(workdir), _summary(_test()))
+
+        assert data["selection"] is None
 
 
 class TestStart:
@@ -358,8 +403,30 @@ class TestBody:
         data = _read(workdir / "report.json")
         assert data["complete"] is False
         assert data["specs"][0]["complete"] is False
-        assert data["stopped"] == {"reason": "interrupted", "message": "stopped by signal 15"}
+        assert data["stopped"] == {
+            "reason": "interrupted",
+            "message": "stopped by signal 15",
+            "unfinished_totals": None,
+        }
         assert data["exit_code"] == 143
+
+    def test_i19_what_tests_left_halfway_spent_is_under_stopped(self, workdir: Path) -> None:
+        spec_path = _spec_file(workdir)
+        report = JsonReport(workdir / "report.json", version="1.2.3")
+        report.start()
+        report.plan([(spec_path, SPEC)])
+        report.add(spec_path, SPEC, replace(_summary(), unfinished=(USAGE, None)), False)
+        report.stop("interrupted", "stopped by Ctrl-C")
+        report.finish(130)
+
+        data = _read(workdir / "report.json")
+        jsonschema.Draft202012Validator(_closed(_schema())).validate(data)
+        # Half a test is no result: its cost is in no total, only under `stopped`.
+        assert data["totals"] is None
+        assert data["specs"][0]["totals"] is None
+        unfinished = data["stopped"]["unfinished_totals"]
+        assert (unfinished["turns"], unfinished["cost"]) == (2, {"USD": 0.00021})
+        assert unfinished["complete"] is False
 
     def test_stopped_message_is_masked(self, workdir: Path) -> None:
         agent = AgentConfig(endpoint="http://x/chat", secrets={"s3cr3t-value": "TOKEN"})
@@ -607,6 +674,7 @@ class TestUsage:
         assert data["stopped"] == {
             "reason": "repeated_errors",
             "message": "5 executions in a row failed with HTTP 500 from x",
+            "unfinished_totals": None,
         }
 
     def test_hb34_ac9_the_message_is_masked_in_the_file(self, workdir: Path) -> None:

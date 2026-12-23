@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=8dc8f4cf21bb commit=6ef4ffc -->
+<!-- source: README.md sha256=1fc05303d2a1 commit=9a64733 -->
 
-> Esta es una traducción del README en inglés en el commit `6ef4ffc`, y si las dos versiones difieren, vale el [README.md](README.md) en inglés.
+> Esta es una traducción del README en inglés en el commit `9a64733`, y si las dos versiones difieren, vale el [README.md](README.md) en inglés.
 
 <div align="center">
 
@@ -51,7 +51,7 @@ pip install "highbar[quickstart]" && highbar init && highbar run
 
 ## Inicio rápido
 
-Necesitas Python 3.12 o más reciente. `highbar init` escribe un pequeño agente de atención al cliente
+Necesitas Python 3.11 o más reciente. `highbar init` escribe un pequeño agente de atención al cliente
 (FastAPI, sin LLM) y su spec en el directorio actual, y `highbar run` lo arranca con el `python` de
 tu PATH. Así que trabaja en un entorno virtual y en un directorio vacío.
 
@@ -70,7 +70,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -156,7 +156,7 @@ repite el número de tarjeta en su respuesta.
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders

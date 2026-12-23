@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from rich.console import Console
 from rich.markup import escape
@@ -16,6 +19,7 @@ from highbar.adapters.file_collector import (
     trace_collector,
 )
 from highbar.adapters.http_client import HTTPClient
+from highbar.adapters.llm_proxy import LlmProxy, Upstream
 from highbar.adapters.subprocess_adapter import AgentStartError, SubprocessAdapter
 from highbar.assertions.function_calls import FunctionCallsAssertion
 from highbar.assertions.response import ResponseAssertion
@@ -27,11 +31,37 @@ from highbar.engine.runner import TestRunner
 from highbar.engine.secrets import redact
 from highbar.engine.session import SessionHooks
 from highbar.engine.streak import ErrorStreak
-from highbar.reporters.terminal import TerminalReporter
+from highbar.engine.usage import add_up
+from highbar.reporters.terminal import TerminalReporter, unfinished_line
 from highbar.variations.generator import VariationGenerator
 
 # Called once per spec, however it ended: the result so far, and whether it ran to the end.
 OnEnd = Callable[[RunSummary, bool], None]
+
+# agent.llm_proxy (HB-30): the variable each SDK reads its base URL from, the provider's
+# own base URL when it is unset, and the provider that URL is.
+PROXIED = (
+    ("openai", "OPENAI_BASE_URL", "https://api.openai.com/v1", "api.openai.com"),
+    ("anthropic", "ANTHROPIC_BASE_URL", "https://api.anthropic.com", "api.anthropic.com"),
+)
+
+
+def proxy_upstreams(
+    environ: Mapping[str, str], given: Mapping[str, str] | None = None
+) -> dict[str, Upstream]:
+    """Where the proxy sends each protocol: where the agent would have gone without it.
+
+    ``given`` is the spec's (``agent.llm_proxy: {openai: <url>}``), which wins over the
+    environment's: an agent that loads its own .env has its base URL there, not here.
+    ``provider`` is said only for the provider's own host: a name in the price table is
+    looked up under it, and OpenRouter or DeepSeek on the OpenAI protocol are not OpenAI.
+    """
+    upstreams: dict[str, Upstream] = {}
+    for name, variable, default, host in PROXIED:
+        base = (given or {}).get(name) or environ.get(variable) or default
+        provider = name if urlsplit(base).hostname == host else None
+        upstreams[name] = Upstream(base, protocol=name, provider=provider)  # type: ignore[arg-type]
+    return upstreams
 
 
 def load_session_hooks(path: str, spec: Spec) -> SessionHooks | None:
@@ -79,6 +109,8 @@ def run_spec(
     spent_untagged: Mapping[str, float] | None = None,
     max_errors: int | None = None,
     streak: ErrorStreak | None = None,
+    jobs: int = 1,
+    more_after: bool = False,
 ) -> RunSummary:
     """Run one spec against its agent.
 
@@ -94,9 +126,13 @@ def run_spec(
     the end of a test, and ``stopped`` says so. ``max_errors`` executions in a row that
     failed for one cause of the infrastructure stop it after the last of them, counted in
     ``streak``, which earlier specs of the run may have started (None or 0: no stop).
+    ``jobs`` is how many tests may be in flight at once (HB-8).
     """
     console.print(f"  Running {escape(path)}")
     agent = spec.agent
+    if agent.llm_proxy and jobs > 1:
+        # The CLI refuses it first; a caller from Python gets the same answer.
+        raise ValueError("agent.llm_proxy runs with jobs=1: model calls carry no test id yet")
     reporter = reporter or TerminalReporter()
     # The CLI's --runs, when given, takes the place of the spec's defaults.runs.
     runs = spec.default_runs if default_runs is None else default_runs
@@ -105,11 +141,15 @@ def run_spec(
         request=agent.request,
         response_path=agent.response,
         timeout_ms=agent.timeout,
+        body_is_reply=agent.reply == "body",
+        traceparent=agent.trace_format == "otlp",
     )
 
     if agent.start is None:
         collector: TraceCollector = (
-            trace_collector(agent.traces) if agent.traces else NoTraceCollector()
+            trace_collector(agent.traces, trace_format=agent.trace_format)
+            if agent.traces
+            else NoTraceCollector()
         )
         runner = _runner(
             spec,
@@ -127,8 +167,11 @@ def run_spec(
             spent_untagged=spent_untagged,
             max_errors=max_errors,
             streak=streak,
+            jobs=jobs,
+            more_after=more_after,
+            proxy=None,
         )
-        return _run(runner, spec, on_end)
+        return _run(runner, spec, on_end, console)
 
     with tempfile.NamedTemporaryFile(
         suffix=".jsonl", prefix="highbar-traces-", delete=False
@@ -139,13 +182,20 @@ def run_spec(
         # reader that leaves at the summary line, and rich exits 1 on it (HB-35).
         console.print(f"  Traces kept at {escape(traces_file)}")
 
+    env = {"HIGHBAR_TRACES_URL": traces_file}
+    proxy: LlmProxy | None = None
+    if agent.llm_proxy:
+        # Started before the agent, which reads its base URLs once, when it starts.
+        proxy = LlmProxy(traces_file, proxy_upstreams(os.environ, agent.llm_proxy_upstreams))
+        proxy.start()
+        env.update({variable: proxy.base_url(name) for name, variable, _, _ in PROXIED})
     adapter = SubprocessAdapter(
         start_cmd=agent.start,
         endpoint=agent.endpoint,
         log_path=agent_log_path(path),
         health_url=agent.health,
         startup_timeout=agent.startup_timeout,
-        env={"HIGHBAR_TRACES_URL": traces_file},
+        env=env,
     )
     runner = _runner(
         spec,
@@ -163,11 +213,18 @@ def run_spec(
         spent_untagged=spent_untagged,
         max_errors=max_errors,
         streak=streak,
+        jobs=jobs,
+        more_after=more_after,
+        proxy=proxy,
     )
 
     try:
-        summary = _run(runner, spec, on_end)
+        summary = _run(runner, spec, on_end, console)
     finally:
+        # After the agent, which the runner stopped on every way out: a call it makes
+        # while it stops still goes through, and is recorded.
+        if proxy is not None:
+            proxy.stop()
         if not keep_traces:
             Path(traces_file).unlink(missing_ok=True)
 
@@ -194,6 +251,9 @@ def _runner(
     spent_untagged: Mapping[str, float] | None,
     max_errors: int | None,
     streak: ErrorStreak | None,
+    jobs: int,
+    more_after: bool,
+    proxy: LlmProxy | None,
 ) -> TestRunner:
     return TestRunner(
         adapter=adapter,  # type: ignore[arg-type]
@@ -211,15 +271,20 @@ def _runner(
         secrets=spec.agent.secrets,
         default_runs=default_runs,
         max_cost=max_cost,
+        reply_within=spec.agent.timeout / 1000 if spec.agent.reply == "turn" else None,
         hook_timeout=spec.agent.timeout / 1000,
         spent=spent,
         spent_untagged=spent_untagged,
         max_errors=max_errors,
         streak=streak,
+        jobs=jobs,
+        more_after=more_after,
+        trace_format=spec.agent.trace_format,
+        proxy=proxy,
     )
 
 
-def _run(runner: TestRunner, spec: Spec, on_end: OnEnd | None) -> RunSummary:
+def _run(runner: TestRunner, spec: Spec, on_end: OnEnd | None, console: Console) -> RunSummary:
     """Run the spec; an error that stops the run is masked like every other message.
 
     ``complete`` is whether every test ran all of its executions. A ceiling passed at the
@@ -238,9 +303,16 @@ def _run(runner: TestRunner, spec: Spec, on_end: OnEnd | None) -> RunSummary:
             raise
         raise type(e)(redact(str(e), spec.agent.secrets)) from None
     finally:
-        # A run that stopped halfway still has the results of the tests that finished.
+        # A run that stopped halfway still has the results of the tests that finished,
+        # and what the tests it stopped in the middle of spent (I19).
+        snapshot = runner.snapshot()
         if on_end is not None:
-            on_end(runner.snapshot(), complete)
+            on_end(snapshot, complete)
+        line = unfinished_line(add_up(snapshot.unfinished))
+        if line is not None:
+            # rich exits on a closed stdout: the report above is already written.
+            with suppress(SystemExit):
+                console.print(f"  [yellow]![/yellow] {escape(line)}", soft_wrap=True)
 
 
 def agent_log_path(spec_path: str) -> Path:
