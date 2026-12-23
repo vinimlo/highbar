@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -614,3 +614,100 @@ def test_f2_untimed_spans_without_ordered_pass(tmp_path: Path) -> None:
     (test,) = _run(tmp_path, spans, expect).tests
 
     assert test.status is Status.PASSED, test.errors
+
+
+def _never_seen(summary: RunSummary) -> list[str]:
+    return [warning for warning in summary.warnings if warning.startswith("no span of")]
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_hb54_two_tests_that_forbid_one_tool_give_one_warning(tmp_path: Path, jobs: int) -> None:
+    path = tmp_path / "otel.jsonl"
+    path.touch()
+    agent = _OtlpAgent(path, lambda trace: [agent_span(trace)])
+
+    summary = _two_tests(path, agent, NO_REFUND, NO_REFUND, jobs=jobs)
+
+    assert [t.status for t in summary.tests] == [Status.PASSED, Status.PASSED]
+    assert _never_seen(summary) == [
+        f"no span of 'refund' is in {path}, so its guardrails rest on agent.traces.tools alone: "
+        "check that a call to it writes a span there (one from this run or an earlier one is "
+        "the proof)"
+    ]
+
+
+def test_hb54_a_test_that_calls_the_tool_proves_it_in_a_new_file(tmp_path: Path) -> None:
+    """What a CI with a new file each run can do: the proof is in the run itself."""
+    path = tmp_path / "otel.jsonl"
+    path.touch()
+    calls = iter([["refund"], []])
+    agent = _OtlpAgent(
+        path,
+        lambda trace: [*(tool_span(trace, n, {}) for n in next(calls)), agent_span(trace)],
+    )
+    refunds = Expect(function_calls=[FunctionCallExpect(name="refund")])
+
+    summary = _two_tests(path, agent, refunds, NO_REFUND)
+
+    assert [t.status for t in summary.tests] == [Status.PASSED, Status.PASSED]
+    assert _never_seen(summary) == []
+
+
+@pytest.mark.parametrize(
+    ("expect", "called", "unseen"),
+    [
+        (Expect(function_calls=[]), None, "'get_order', 'cancel_order' or 'refund'"),
+        (
+            Expect(function_calls=[FunctionCallExpect(name="get_order")], exclusive=True),
+            "get_order",
+            "'cancel_order' or 'refund'",
+        ),
+    ],
+)
+def test_hb54_a_check_of_no_other_call_names_every_listed_tool_never_seen(
+    tmp_path: Path, expect: Expect, called: str | None, unseen: str
+) -> None:
+    def spans(trace: str) -> list[dict[str, Any]]:
+        return [*([tool_span(trace, called, {})] if called else []), agent_span(trace)]
+
+    summary = _run(tmp_path, spans, expect)
+
+    assert summary.tests[0].status is Status.PASSED, summary.tests[0].errors
+    (warning,) = _never_seen(summary)
+    assert warning == (
+        f"no span of {unseen} is in {tmp_path / 'otel.jsonl'}, so their guardrails rest on "
+        "agent.traces.tools alone: check that a call to each writes a span there (one from this "
+        "run or an earlier one is the proof)"
+    )
+
+
+def test_hb54_a_check_of_no_call_that_failed_rests_on_nothing(tmp_path: Path) -> None:
+    summary = _run(
+        tmp_path,
+        lambda trace: [tool_span(trace, "get_order", {}), agent_span(trace)],
+        Expect(function_calls=[]),
+    )
+
+    assert summary.tests[0].status is Status.FAILED
+    assert _never_seen(summary) == []
+
+
+def test_hb54_a_name_not_listed_is_the_error_alone(tmp_path: Path) -> None:
+    summary = _run(tmp_path, lambda trace: [agent_span(trace)], Expect(forbid=("refnd",)))
+
+    assert summary.tests[0].status is Status.ERROR
+    assert _never_seen(summary) == []
+
+
+def test_hb54_the_file_is_read_again_only_for_a_guardrail(tmp_path: Path) -> None:
+    """It may be long: a test of calls that must happen does not pay for it."""
+
+    def spans(trace: str) -> list[dict[str, Any]]:
+        return [tool_span(trace, "get_order", {"id": "A1"}), agent_span(trace)]
+
+    with patch.object(FileTraceCollector, "recorded", autospec=True) as recorded:
+        recorded.return_value = frozenset()
+        _run(tmp_path / "a", spans, GET_ORDER)
+        recorded.assert_not_called()
+        _run(tmp_path / "b", spans, NO_REFUND)
+        recorded.assert_called_once()

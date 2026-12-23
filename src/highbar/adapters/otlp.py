@@ -76,6 +76,30 @@ def add_otlp(window: Window, request: dict[str, Any]) -> None:
     window.turns.extend(turns)
 
 
+def tool_names(request: dict[str, Any]) -> set[str]:
+    """The tools with a span in one ExportTraceServiceRequest.
+
+    For spans no test reads (HB-54): one that cannot be read names no tool, and hides none
+    of the others.
+    """
+    names: set[str] = set()
+    try:
+        spans = _spans(request)
+    except OtlpLineError:
+        return names
+    for raw_span in spans:
+        span = as_dict(raw_span)
+        if span is None:
+            continue
+        try:
+            attrs = _attributes(span.get("attributes"))
+        except OtlpLineError:
+            continue
+        if _kind(attrs) == "tool" and (name := _tool_name(span, attrs)) is not None:
+            names.add(name)
+    return names
+
+
 def _spans(request: dict[str, Any]) -> list[Any]:
     """Every span of the request. A line of logs or metrics has none, and is ignored."""
     if "resourceSpans" not in request:
@@ -114,7 +138,7 @@ def _kind(attrs: dict[str, Any]) -> str | None:
     return None
 
 
-def _tool(span: dict[str, Any], attrs: dict[str, Any]) -> Trace:
+def _tool_name(span: dict[str, Any], attrs: dict[str, Any]) -> str | None:
     genai = attrs.get("gen_ai.operation.name") == "execute_tool"
     name = attrs.get("gen_ai.tool.name") if genai else attrs.get("tool.name")
     if not isinstance(name, str) or not name:
@@ -125,7 +149,13 @@ def _tool(span: dict[str, Any], attrs: dict[str, Any]) -> Trace:
             name = span_name[len(prefix) :].strip()
         elif not genai and isinstance(span_name, str):
             name = span_name.strip()
-    if not isinstance(name, str) or not name:
+    return name if isinstance(name, str) and name else None
+
+
+def _tool(span: dict[str, Any], attrs: dict[str, Any]) -> Trace:
+    genai = attrs.get("gen_ai.operation.name") == "execute_tool"
+    name = _tool_name(span, attrs)
+    if name is None:
         which = (
             "execute_tool span without gen_ai.tool.name" if genai else "TOOL span without tool.name"
         )

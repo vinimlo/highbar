@@ -155,6 +155,13 @@ JOBS_NOT_OBSERVED = (
     "cannot be told apart); {hint}, or run with --jobs 1"
 )
 
+# Under OTLP the list is the user's word, and a span is its proof (HB-54).
+NEVER_SEEN_WARNING = (
+    "no span of {names} is in {path}, so {whose} guardrails rest on agent.traces.tools alone: "
+    "check that a call to {each} writes a span there (one from this run or an earlier one is "
+    "the proof)"
+)
+
 UNDECLARED_WARNING = (
     "the agent has not declared the tools it records, so these guardrails cannot tell a "
     "tool it never records from one it did not call: {names}. highbar's Python SDK "
@@ -759,6 +766,8 @@ class TestRunner:
         self._issued: set[str] = set()
         # Forbidden names checked while the agent had declared nothing: warned at the end.
         self._undeclared: dict[str, None] = {}
+        # agent.traces.tools a check passed on the absence of (HB-54), in order.
+        self._on_the_list: dict[str, None] = {}
         self._executions: list[_Execution] = []
         self._findings: list[_Finding] = []
         self._gates: dict[int, _Gate] = {}
@@ -851,6 +860,7 @@ class TestRunner:
         self._strays = []
         self._warned = set()
         self._inventory, self._seen, self._undeclared = None, set(), {}
+        self._on_the_list = {}
         self._trace_tools, self._issued = spec.agent.trace_tools, set()
         self._executions, self._findings, self._test_index = [], [], 0
         self._planned = sum(len(suite.tests) for suite in spec.suites)
@@ -911,6 +921,7 @@ class TestRunner:
                 if self._stopped is None:
                     self._check_ceiling(self._reported[self._test_index - 1].name, last=True)
             self._warn_undeclared()
+            self._warn_never_seen()
             self._warn_unmetered()
             if self._proxy is not None and self._executions and not self._proxy_calls:
                 self._warn(NO_PROXY_CALL_WARNING)
@@ -2170,6 +2181,41 @@ class TestRunner:
             return None
         return OTLP_NO_TOOLS_ERROR.format(what=" and ".join(what)), expect
 
+    def _rests_on_the_list(self, expect: Expect, *, passed: bool) -> None:
+        """Keep the listed tools ``expect`` was checked against by the absence of a span.
+
+        A check of no other call (``function_calls: []``, ``exclusive``) rests on all of
+        them, and counts only in a turn that passed: in one that failed, for whatever
+        reason, there is no green to doubt."""
+        if not self._otlp or self._trace_tools is None:
+            return
+        self._on_the_list.update(
+            (name, None) for name in expect.forbid if name in self._trace_tools
+        )
+        if passed and (expect.function_calls == [] or expect.exclusive):
+            self._on_the_list.update(dict.fromkeys(self._trace_tools))
+
+    def _warn_never_seen(self) -> None:
+        """Once, at the end: the listed tools a check rests on, with no span in the file.
+
+        Read then, from its start: a tool no test may call is not seen in a good run."""
+        unseen = [name for name in self._on_the_list if name not in self._seen]
+        if not unseen:
+            return
+        recorded = self._collector.recorded(unseen)
+        names = [f"'{name}'" for name in unseen if name not in recorded]
+        if not names:
+            return
+        one = len(names) == 1
+        self._warn(
+            NEVER_SEEN_WARNING.format(
+                names=names[0] if one else f"{', '.join(names[:-1])} or {names[-1]}",
+                path=self._collector.path,
+                whose="its" if one else "their",
+                each="it" if one else "each",
+            )
+        )
+
     def _warn_undeclared(self) -> None:
         """Once, at the end: every forbidden name checked while nothing was declared."""
         unseen = [name for name in self._undeclared if name not in self._seen]
@@ -3183,6 +3229,7 @@ class TestRunner:
                 return unverified("; ".join(unseen))
             errors = [*errors, *unseen]
 
+        self._rests_on_the_list(expect, passed=not errors)
         execution.expect, execution.response = expect, response
         execution.llms, execution.retrievals = list(llms), list(retrievals)
         execution.tools, execution.passed = list(traces), not errors

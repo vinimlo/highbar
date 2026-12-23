@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A warning for a guardrail that rests on `agent.traces.tools` alone. With `format: otlp`, `forbid`, `function_calls: []` and `exclusive` pass on the absence of a span, and a listed tool that is not instrumented never writes one, so the test passed whatever the agent did, and nothing said so. When no span of such a tool is anywhere in the file, from this run or from before it, the run now ends with one warning per spec that names the tools, in the terminal and in the report's `warnings`. No status or exit code changes.
+
 ## 0.3.0
 
 Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.
