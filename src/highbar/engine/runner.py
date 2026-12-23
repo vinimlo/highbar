@@ -2185,7 +2185,8 @@ class TestRunner:
         """Keep the listed tools ``expect`` was checked against by the absence of a span.
 
         A check of no other call (``function_calls: []``, ``exclusive``) rests on all of
-        them, once the turn passed: one that failed saw the call it forbids."""
+        them, and counts only in a turn that passed: in one that failed, for whatever
+        reason, there is no green to doubt."""
         if not self._otlp or self._trace_tools is None:
             return
         self._on_the_list.update(
