@@ -227,8 +227,9 @@ def test_hb17_tag_picks_a_test_read_from_otlp_spans(otlp_agent: _OtlpAgent) -> N
 
 
 NO_REFUND_SPAN = (
-    "no span of 'refund' was ever read in var/otel.jsonl, so its guardrails rest on "
-    "agent.traces.tools alone: call it once and check that its span is written"
+    "no span of 'refund' is in var/otel.jsonl, so its guardrails rest on agent.traces.tools "
+    "alone: check that a call to it writes a span there (one from this run or an earlier one "
+    "is the proof)"
 )
 
 
@@ -262,6 +263,21 @@ def test_hb54_a_span_from_before_the_run_is_the_proof(otlp_agent: _OtlpAgent) ->
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no span of" not in result.stdout
     assert warnings == []
+
+
+@pytest.mark.timeout(40)
+def test_hb54_a_file_that_starts_empty_forgets_the_proof(otlp_agent: _OtlpAgent) -> None:
+    """A CI that brings the Collector up from nothing: an earlier call is in no file."""
+    otlp_agent.traces.write_text(line(tool_span("ab" * 16, "refund")), encoding="utf-8")
+    otlp_agent.start("--silent-tool", "refund")
+    assert _run_reported(otlp_agent)[1] == []
+    otlp_agent.traces.write_text("", encoding="utf-8")
+
+    result, warnings = _run_reported(otlp_agent)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("no span of") == 1
+    assert warnings == [NO_REFUND_SPAN]
 
 
 @pytest.mark.timeout(40)

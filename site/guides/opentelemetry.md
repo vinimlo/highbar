@@ -79,10 +79,13 @@ An OTLP file declares no tools. A guardrail rests on the absence of a span: `for
 The list is your word, and one span of the tool is the proof. When a guardrail passes on a listed tool with no span anywhere in the file, the run ends with a warning, once per spec:
 
 ```
-  ! no span of 'refund' was ever read in var/otel.jsonl, so its guardrails rest on agent.traces.tools alone: call it once and check that its span is written
+  ! no span of 'refund' is in var/otel.jsonl, so its guardrails rest on agent.traces.tools alone: check that a call to it writes a span there (one from this run or an earlier one is the proof)
 ```
 
-No test changes: a forbidden tool that was never called is also what a good run looks like. To prove the tool is seen, make the agent call it once, against a test account if it does something for real, and leave the span in the file. A span from before the run counts, so once is enough for as long as the file is kept. If the call leaves no span, the tool is not instrumented, and its guardrails cannot fail.
+No test changes: a forbidden tool that was never called is also what a good run looks like. To prove the tool is seen, make the agent call it, against a test account if it does something for real. If the call leaves no span, the tool is not instrumented, and its guardrails cannot fail. If it does, what keeps the proof depends on the file:
+
+- **A file that is kept**, as an attached agent's usually is: a span from before the run counts, so one call is enough for as long as the file is there.
+- **A file that is new in each run**, as in a CI that starts the Collector from nothing: a call made earlier is not in it, and the warning comes back in every run. Add a test to the same spec whose message makes the agent call the tool, with the tool in `function_calls`. Its span is then in the file of every run, and the test fails the day the tool stops writing one. Without such a test the warning stays, and it is right: nothing in that run shows that the guardrail can fail.
 
 For this highbar reads the file from its start, once, at the end of the spec, and only when a guardrail relies on a tool the run did not see.
 

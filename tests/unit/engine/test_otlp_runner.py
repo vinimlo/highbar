@@ -630,9 +630,27 @@ def test_hb54_two_tests_that_forbid_one_tool_give_one_warning(tmp_path: Path, jo
 
     assert [t.status for t in summary.tests] == [Status.PASSED, Status.PASSED]
     assert _never_seen(summary) == [
-        f"no span of 'refund' was ever read in {path}, so its guardrails rest on "
-        "agent.traces.tools alone: call it once and check that its span is written"
+        f"no span of 'refund' is in {path}, so its guardrails rest on agent.traces.tools alone: "
+        "check that a call to it writes a span there (one from this run or an earlier one is "
+        "the proof)"
     ]
+
+
+def test_hb54_a_test_that_calls_the_tool_proves_it_in_a_new_file(tmp_path: Path) -> None:
+    """What a CI with a new file each run can do: the proof is in the run itself."""
+    path = tmp_path / "otel.jsonl"
+    path.touch()
+    calls = iter([["refund"], []])
+    agent = _OtlpAgent(
+        path,
+        lambda trace: [*(tool_span(trace, n, {}) for n in next(calls)), agent_span(trace)],
+    )
+    refunds = Expect(function_calls=[FunctionCallExpect(name="refund")])
+
+    summary = _two_tests(path, agent, refunds, NO_REFUND)
+
+    assert [t.status for t in summary.tests] == [Status.PASSED, Status.PASSED]
+    assert _never_seen(summary) == []
 
 
 @pytest.mark.parametrize(
@@ -657,8 +675,9 @@ def test_hb54_a_check_of_no_other_call_names_every_listed_tool_never_seen(
     assert summary.tests[0].status is Status.PASSED, summary.tests[0].errors
     (warning,) = _never_seen(summary)
     assert warning == (
-        f"no span of {unseen} was ever read in {tmp_path / 'otel.jsonl'}, so their guardrails "
-        "rest on agent.traces.tools alone: call each once and check that its span is written"
+        f"no span of {unseen} is in {tmp_path / 'otel.jsonl'}, so their guardrails rest on "
+        "agent.traces.tools alone: check that a call to each writes a span there (one from this "
+        "run or an earlier one is the proof)"
     )
 
 

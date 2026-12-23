@@ -157,8 +157,9 @@ JOBS_NOT_OBSERVED = (
 
 # Under OTLP the list is the user's word, and a span is its proof (HB-54).
 NEVER_SEEN_WARNING = (
-    "no span of {names} was ever read in {path}, so {whose} guardrails rest on "
-    "agent.traces.tools alone: call {each} once and check that its span is written"
+    "no span of {names} is in {path}, so {whose} guardrails rest on agent.traces.tools alone: "
+    "check that a call to {each} writes a span there (one from this run or an earlier one is "
+    "the proof)"
 )
 
 UNDECLARED_WARNING = (
