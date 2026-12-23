@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A warning for a guardrail that rests on `agent.traces.tools` alone. With `format: otlp`, `forbid`, `function_calls: []` and `exclusive` pass on the absence of a span, and a listed tool that is not instrumented never writes one, so the test passed whatever the agent did, and nothing said so. When no span of such a tool is anywhere in the file, from this run or from before it, the run now ends with one warning per spec that names the tools, in the terminal and in the report's `warnings`. No status or exit code changes.
+
 ## 0.3.0
 
 Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.
@@ -15,7 +21,6 @@ Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.
 - `expect.max_duration_ms`: how long the agent may take to answer a message, from the request highbar sends to the reply it reads, per test or per turn. Over it, the test fails. With `agent.reply: turn` the time runs until a read finds the turn record's reply; with `--jobs` the wait for another test's read is not in an HTTP reply's time.
 - `highbar run --suite NAME` and `-k TEXT`: run part of the tests, by suite name or by a piece of a test's `<suite>/<name>` or `id`. `tags:` in a suite and a test, and `--tag NAME`, pick by label. A run of part of the tests ends with a line that counts what it left out, with each value quoted as a shell reads it, and none when the options pick every test; next to a `--max-cost` or `--max-errors` stop, the picked tests the stop did not let run are counted apart. The report's `selection` holds the options and the counts, and a run whose options left tests out is `complete: false`, so `highbar export braintrust` needs `--partial` for it and says it was part of the tests. A selection that picks no test, or a suite or a tag that no spec has, stops the run before any agent starts, with exit code 2.
 - The report's `stopped.unfinished_totals`: the tokens and cost a run stopped in the middle of a test had already read for it. That test is no result and stays out of `tests` and of every total, so the spend showed nowhere; the terminal now says it too, in one line after the tests. Additive: `schema_version` is still 1.
-- A warning for a guardrail that rests on `agent.traces.tools` alone. With `format: otlp`, `forbid`, `function_calls: []` and `exclusive` pass on the absence of a span, and a listed tool that is not instrumented never writes one, so the test passed whatever the agent did, and nothing said so. When no span of such a tool is anywhere in the file, from this run or from before it, the run now ends with one warning per spec that names the tools, in the terminal and in the report's `warnings`. No status or exit code changes.
 
 ### Changed
 
