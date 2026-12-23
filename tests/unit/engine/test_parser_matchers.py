@@ -44,9 +44,32 @@ class TestMatcherValidation:
         assert call.params == {"product": {"icontains": "coca"}, "id": {"matches": "^[0-9]+$"}}
 
     @pytest.mark.parametrize(
+        "params",
+        [
+            '{query: {match: {title: "coca"}}}',
+            '{query: {bool: {must: {match: {title: "coca"}}}}}',
+            '{query: {bool: {must: [{match: {title: "coca"}}]}}}',
+            '{camera: {lens: "50mm"}}',
+            "{camera: {lens: }}",
+        ],
+    )
+    def test_i57_a_word_the_plural_fold_reaches_parses(self, tmp_path: Path, params: str) -> None:
+        """`{query: {match: ...}}`, Elasticsearch's most common query, failed to load."""
+        call = parse_spec(_spec_with_params(tmp_path, params)).suites[0].tests[0]
+        assert call.expect.function_calls[0].params is not None
+
+    @pytest.mark.parametrize(
         ("params", "error"),
         [
             ('{id: {matches: "[0-9"}}', "invalid regex"),
+            ('{product: {matchs: "coca"}}', "did you mean 'matches'"),  # I57
+            ('{product: {match: "^coca"}}', "did you mean 'matches'"),  # I57
+            ("{id: {match: 1042}}", "did you mean 'matches'"),  # I57: a number to YAML
+            ("{dia: {match: 2026-12-21}}", "did you mean 'matches'"),  # I57: a date to YAML
+            ("{id: {match: }}", "did you mean 'matches'"),  # I57: null to YAML
+            ("{ids: {lens: 3}}", "did you mean 'len'"),  # I57
+            ('{id: {equal: "1042"}}', "did you mean 'equals'"),  # I57
+            ('{product: {not_match: "coca"}}', "did you mean 'not_matches'"),  # I57
             ('{product: {contain: "coca"}}', "did you mean 'contains'"),
             ('{product: {not_contian: "zero"}}', "did you mean 'not_contains'"),  # I27
             ('{product: {not_equals: "zero"}}', "unknown matcher 'not_equals'"),  # I56
