@@ -76,6 +76,16 @@ An OTLP file declares no tools. A guardrail rests on the absence of a span: `for
 - a name in `forbid`, or in an expected call, that is neither listed nor seen in a span of the run cannot be checked: the test is an `error` that suggests the closest name, unless it fails on something else. `forbid: [refnd]` says `did you mean 'refund'?`;
 - every listed tool must emit an `execute_tool` or `TOOL` span: that is what a pass of `forbid`, `function_calls: []` or `exclusive` relies on.
 
+The list is your word, and one span of the tool is the proof. When a guardrail passes on a listed tool with no span anywhere in the file, the run ends with a warning, once per spec:
+
+```
+  ! no span of 'refund' was ever read in var/otel.jsonl, so its guardrails rest on agent.traces.tools alone: call it once and check that its span is written
+```
+
+No test changes: a forbidden tool that was never called is also what a good run looks like. To prove the tool is seen, make the agent call it once, against a test account if it does something for real, and leave the span in the file. A span from before the run counts, so once is enough for as long as the file is kept. If the call leaves no span, the tool is not instrumented, and its guardrails cannot fail.
+
+For this highbar reads the file from its start, once, at the end of the spec, and only when a guardrail relies on a tool the run did not see.
+
 Without `traces.tools`, a test whose pass rests on absence (`forbid`, `function_calls: []`, `exclusive`) is an `error` that asks for the list. A span that is there still fails it: a forbidden call that was read is a failure, list or not. A test of calls that must happen does not need the list.
 
 ## Turn on content capture

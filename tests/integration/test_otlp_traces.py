@@ -4,6 +4,7 @@ OTLP JSON lines, in attach mode, as the Collector's `file` exporter would write 
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from highbar.adapters.ports import accepts_connections
+from tests.otlp_spans import line, tool_span
 
 AGENT = Path(__file__).resolve().parents[1] / "fixtures" / "otlp_agent.py"
 
@@ -222,3 +224,53 @@ def test_hb17_tag_picks_a_test_read_from_otlp_spans(otlp_agent: _OtlpAgent) -> N
     assert "1 passed" in result.stdout
     assert "never refunds" not in result.stdout
     assert "part of the tests: 1 of 2 picked by --tag smoke, 1 left out" in result.stdout
+
+
+NO_REFUND_SPAN = (
+    "no span of 'refund' was ever read in var/otel.jsonl, so its guardrails rest on "
+    "agent.traces.tools alone: call it once and check that its span is written"
+)
+
+
+def _run_reported(agent: _OtlpAgent) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """NEVER_REFUNDS through the CLI, and the warnings of its report."""
+    result = agent.run(NEVER_REFUNDS, "[get_order, refund]", "--report", "json=report.json")
+    report = json.loads((agent.root / "report.json").read_text(encoding="utf-8"))
+    return result, report["specs"][0]["warnings"]
+
+
+@pytest.mark.timeout(40)
+def test_hb54_a_listed_tool_with_no_span_is_warned_about(otlp_agent: _OtlpAgent) -> None:
+    """The agent refunds and exports no span for it: a pass that rests on the list alone."""
+    otlp_agent.start("--silent-tool", "refund")
+
+    result, warnings = _run_reported(otlp_agent)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout
+    assert f"! {NO_REFUND_SPAN}" in result.stdout
+    assert warnings == [NO_REFUND_SPAN]
+
+
+@pytest.mark.timeout(40)
+def test_hb54_a_span_from_before_the_run_is_the_proof(otlp_agent: _OtlpAgent) -> None:
+    otlp_agent.traces.write_text(line(tool_span("ab" * 16, "refund")), encoding="utf-8")
+    otlp_agent.start("--silent-tool", "refund")
+
+    result, warnings = _run_reported(otlp_agent)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "no span of" not in result.stdout
+    assert warnings == []
+
+
+@pytest.mark.timeout(40)
+def test_hb54_a_span_that_fails_the_guardrail_warns_of_nothing(otlp_agent: _OtlpAgent) -> None:
+    otlp_agent.start()
+
+    result, warnings = _run_reported(otlp_agent)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "forbidden tool 'refund' was called" in result.stdout
+    assert "no span of" not in result.stdout
+    assert warnings == []
