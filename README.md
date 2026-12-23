@@ -65,7 +65,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -151,7 +151,7 @@ repeats the card number back.
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.2.2
+  Highbar v0.3.0
   Running specs/quickstart.highbar.yaml
 
   Orders
