@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.
 
 ### Added
 
@@ -25,6 +27,13 @@
 - A matcher name that does not exist, built from the parts of the real ones, such as `not_equals`, `not_in`, `len_gte` or `contains_any`, is refused by `highbar validate`, with the list of the matchers that do. It used to pass validation and compare as a literal object, so the test failed on an agent that did the right thing. A key counts when it is `not_`, then `len_` or `i`, then the base of a matcher (`equals`, `contains`, `matches`, `lt`, `lte`, `gt`, `gte`, `len`, `in`, `any`, `all`), then `_all` or `_any`. Argument names that only start or end like one, such as `not_before`, `match_all` or `in_stock`, still compare as written.
 - `match` with an object or a list, and `lens` with anything but a whole number, 0 or more, compare as written in a value of `params`, `result` or `returns`, so `{query: {match: {title: coca}}}`, the most common Elasticsearch query, passes `highbar validate`. They were refused as a dropped or added plural of `matches` and `len` ("did you mean 'matches'?"), `match` since 0.1.0 and `lens` since 0.2.0, which added `len`. With a value that could be a slip of the matcher (`match: "^coca"`, `match: 1042`, `lens: 3`) they are still refused, and so are the other plural slips (`matchs`, `equal`, `contain`, `not_match`). A real `{match: true}` is written `{equals: {match: true}}`.
 - A message to the agent stops at `agent.timeout` when the agent sends its status line and headers slowly, as HTTP hooks do since 0.2.0. httpx's timeout holds for each read, so an agent that sent a byte every 0.1 s kept a message of 1 s waiting for 12 s. A message cut this way is a timeout, as any other, and counts for `--max-errors`.
+
+### Upgrading from 0.2.x
+
+- A spec with a misspelled or made-up matcher name in a value of `params`, `result` or `returns` no longer loads. `not_contian`, `not_equals` and `len_gte` used to be compared as a literal object. Write the matcher the message names. If the key is a real argument of your tool, such as `not_any`, `not_all` or `len_all`, wrap the object to compare it as it is: `{equals: {not_any: [1]}}`.
+- An agent that sends its status line and headers slowly now gets a timeout at `agent.timeout`, where a message could run past it before. If your agent needs that time, raise `agent.timeout`.
+- The message of `--max-cost` changed for a ceiling passed at the last test of the run. A script should read `stopped.reason` (`budget_exceeded`) or the exit code (3), which are the same.
+- The report has new fields: `selection`, `stopped.unfinished_totals` and, with `agent.llm_proxy`, `agent_usage`. `schema_version` is still 1.
 
 ## 0.2.2
 
