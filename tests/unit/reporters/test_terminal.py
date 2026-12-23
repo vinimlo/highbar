@@ -190,7 +190,8 @@ class TestUntagged:
         nine = Usage(input_tokens=100, output_tokens=10, cost=9.0, currency="USD")
 
         assert untagged_line(add_up([nine, nine])) == (
-            "The agent also spent 18.0 USD in records that name no test of this run, in no total."
+            "The agent also spent 18.0 USD in records that count for no test of this run, "
+            "in no total."
         )
 
     def test_i58_each_currency_on_its_own(self) -> None:

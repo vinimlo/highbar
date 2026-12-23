@@ -88,7 +88,7 @@
       "$ref": "#/$defs/totals"
     },
     "untagged_totals": {
-      "description": "What the agent spent in records that name no test of this run, with no test context or with another one: the sum of the specs'. It is in no other total, and --max-cost counts it. turns counts the records. null: there was none with usage, or the agents were attached, which may be serving someone else.",
+      "description": "What the agents spent in records that count for no test of this run: with no test context, with one that names no test of the run, or with that of a test that has no turn because its session setup failed. The sum of the specs'. It is in no other total, and --max-cost counts it. turns counts the records. null: none had usage, or the agents were attached, and may be serving someone else.",
       "$ref": "#/$defs/totals"
     },
     "specs": {
@@ -228,7 +228,7 @@
         "summary": { "$ref": "#/$defs/summary" },
         "totals": { "$ref": "#/$defs/totals" },
         "untagged_totals": {
-          "description": "What this spec's agent spent in records that name no test of this run, in no other total, as untagged_totals of the run.",
+          "description": "What this spec's agent spent in records that count for no test of this run, as untagged_totals of the run says.",
           "$ref": "#/$defs/totals"
         },
         "warnings": { "type": "array", "items": { "type": "string" } },

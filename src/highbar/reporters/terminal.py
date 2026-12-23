@@ -83,7 +83,9 @@ def untagged_line(totals: UsageTotals | None) -> str | None:
     spent = _spent(totals)
     if spent is None:
         return None
-    return f"The agent also spent {spent} in records that name no test of this run, in no total."
+    return (
+        f"The agent also spent {spent} in records that count for no test of this run, in no total."
+    )
 
 
 def format_summary(summary: RunSummary, *, styled: bool = False) -> str:

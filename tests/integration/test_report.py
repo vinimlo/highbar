@@ -411,12 +411,43 @@ def test_i58_spend_of_no_test_is_in_the_report_and_the_terminal(
     assert (untagged["turns"], untagged["input_tokens"], untagged["output_tokens"]) == (2, 200, 20)
     assert data["specs"][0]["untagged_totals"] == untagged
     assert (
-        f"{ALSO_SPENT} 18.0 USD in records that name no test of this run, in no total."
+        f"{ALSO_SPENT} 18.0 USD in records that count for no test of this run, in no total."
         in result.stdout
     )
     # The totals are about the tests, and stay as they were.
     assert data["totals"]["cost"] == {"USD": 0.2}
     assert data["totals"]["complete"] is complete
+
+
+@pytest.mark.timeout(30)
+def test_i58_so_is_what_a_session_setup_that_failed_made_the_agent_spend(
+    project: _Project,
+) -> None:
+    """Its record names a test of the run, one with no message for it to count in."""
+    port = _free_port()
+    (project.root / "open.py").write_text(
+        "import sys, urllib.request\n"
+        "test_id, name = sys.argv[1:]\n"
+        "if name == 'message 0':\n"
+        f"    url, headers = 'http://127.0.0.1:{port}/chat', {{'X-Highbar-Test': test_id}}\n"
+        "    urllib.request.urlopen(urllib.request.Request(url, b'{}', headers)).read()\n"
+        "    sys.exit('setup broke')\n"
+        "print('{}')\n",
+        encoding="utf-8",
+    )
+    hook = f'  session:\n    setup: "{sys.executable} open.py {{{{test.id}}}} {{{{test.name}}}}"\n'
+    spec = project.spec(PASSES, PASSES, port=port, args=("--cost", "9"), extra=hook)
+
+    result = project.run(spec)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    data = project.data()
+    first, second = data["specs"][0]["tests"]
+    assert (first["status"], second["status"]) == ("error", "passed")
+    assert "setup broke" in first["errors"][0]
+    assert (first["totals"], data["totals"]["cost"]) == (None, {"USD": 9.0})
+    assert data["untagged_totals"]["cost"] == {"USD": 9.0}
+    assert f"{ALSO_SPENT} 9.0 USD in records that count for no test of this run" in result.stdout
 
 
 @pytest.mark.timeout(40)
