@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- A warning for a guardrail that rests on `agent.traces.tools` alone. With `format: otlp`, `forbid`, `function_calls: []` and `exclusive` pass on the absence of a span, and a listed tool that is not instrumented never writes one, so the test passed whatever the agent did, and nothing said so. When no span of such a tool is anywhere in the file, from this run or from before it, the run now ends with one warning per spec that names the tools, in the terminal and in the report's `warnings`. No status or exit code changes.
+
 ### Fixed
 
 - What an agent highbar started spent for no test of the run is in the report, in `untagged_totals` of the run and of each spec, and in one line of the terminal after the spec's summary. It is the usage of records with no test context, whose context names no test of the run, or of a test that sent no message because its session `setup` failed. `--max-cost` counted it, but only a run the ceiling stopped said how much it was, and without the first of the three nothing said it was there: an agent that spent 18 USD under another id ended with `0.2 USD` and `complete: true`. The message of a run the ceiling stopped now says `of it in records that count for no test`, where it said `of it with no test context`, which was true only of the first. `stopped.reason`, `totals`, its `complete`, the tests and the exit codes are the same. Additive: `schema_version` is still 1.

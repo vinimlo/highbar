@@ -30,13 +30,14 @@ import heapq
 import json
 import math
 import os
+import re
 import stat
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 from highbar._narrow import as_dict, as_list
-from highbar.adapters.otlp import OtlpLineError, add_otlp
+from highbar.adapters.otlp import OtlpLineError, add_otlp, tool_names
 from highbar.domain.models import (
     Hello,
     LlmCall,
@@ -57,6 +58,9 @@ _V0_FIELDS = frozenset(
 )
 
 _BACKWARD_CHUNK = 64 * 1024
+
+# A tool name that JSON writes as it is, whatever the exporter.
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 
 # Before the first `hello` of a file, no `bye` can end what it declared.
 _NO_HELLO = object()
@@ -187,6 +191,38 @@ class FileTraceCollector:
             raise _unreadable(self._path, e) from None
         return frozenset(current) if current is not None and not ended else None
 
+    def recorded(self, names: Collection[str]) -> frozenset[str]:
+        """Which of ``names`` have a tool span anywhere in an OTLP file (HB-54).
+
+        From before the run too: a span is the proof that the agent writes one for that
+        tool. The file may be long, so it is read a line at a time, until every name is
+        found, and only the lines that hold one are parsed. A line that cannot be read is
+        skipped: it is history, which no test reads.
+        """
+        if not self._otlp:
+            return frozenset()
+        wanted, found = set(names), set[str]()
+        # A name with any other character may be written escaped: every line is parsed.
+        plain = all(_PLAIN_NAME.fullmatch(name) for name in wanted)
+        needles = [name.encode() for name in wanted] if plain else [b""]
+        try:
+            with open(self._path, "rb") as f:
+                for raw in f:
+                    if found == wanted:
+                        break
+                    if not any(needle in raw for needle in needles):
+                        continue
+                    try:
+                        request = as_dict(json.loads(raw))
+                    except ValueError:
+                        continue
+                    if request is not None:
+                        found |= wanted & tool_names(request)
+        except OSError:
+            # The run read what it could of this file: here it only proves nothing more.
+            pass
+        return frozenset(found)
+
     def _line_at(self, offset: int) -> int:
         """The 1-based number of the line that starts at byte ``offset``."""
         with open(self._path, "rb") as f:
@@ -275,6 +311,13 @@ class GlobTraceCollector:
         declared = [names for names in found if names is not None]
         return frozenset[str]().union(*declared) if declared else None
 
+    def recorded(self, names: Collection[str]) -> frozenset[str]:
+        """Which of ``names`` have a tool span in any of the files."""
+        found = frozenset[str]()
+        for file in self._files(self._known):
+            found |= self._reader(file).recorded(set(names) - found)
+        return found
+
     def _reader(self, file: Path) -> FileTraceCollector:
         return FileTraceCollector(file, trace_format=self._format)
 
@@ -343,6 +386,9 @@ class NoTraceCollector:
 
     def declared(self) -> frozenset[str] | None:
         return None
+
+    def recorded(self, names: Collection[str]) -> frozenset[str]:
+        return frozenset()
 
     def missing(self) -> bool:
         return False
