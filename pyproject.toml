@@ -68,6 +68,9 @@ venv = ".venv"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+# A class of highbar named Test* that a test file imports is taken for a test: it needs
+# `__test__ = False`.
+filterwarnings = ["error::pytest.PytestCollectionWarning"]
 
 [dependency-groups]
 dev = [

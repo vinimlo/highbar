@@ -464,6 +464,9 @@ class Test:
     the conversation must do is in the ``expect`` of each turn.
     """
 
+    # Not a class of tests, for pytest. Without an annotation it is no field.
+    __test__ = False
+
     trigger: str | None = None
     expect: Expect | None = None
     turns: list[Turn] | None = None
@@ -600,6 +603,8 @@ class AssertionResult:
 @dataclass(frozen=True)
 class TestResult:
     """Result of running a single test."""
+
+    __test__ = False  # as in Test
 
     status: Status
     errors: list[str]
