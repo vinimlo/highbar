@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=1fc05303d2a1 commit=9a64733 -->
+<!-- source: README.md sha256=856ead9d43ee commit=6174125 -->
 
-> 本文译自英文 [README.md](README.md) 在提交 9a64733 时的版本，两者如有出入，以英文版为准。
+> 本文译自英文 [README.md](README.md) 在提交 6174125 时的版本，两者如有出入，以英文版为准。
 
 <div align="center">
 
@@ -209,6 +209,8 @@ def dispatch(name: str, args: dict, conversation_id: str) -> dict:
 ```json
 {"v": 1, "type": "tool", "ts": 1792983750.215, "fn": "get_order", "args": {"order_id": "1042"}, "result": {"status": "in transit"}, "error": null, "started_at": 1792983750.214, "ended_at": 1792983750.215, "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}
 ```
+
+**已经在用 OpenTelemetry 的 Agent** 不需要这三种方式，前提是它的工具调用是符合 GenAI 或 OpenInference 约定的 span。OpenTelemetry Collector 把这些 span 写入文件，highbar 接入（attach）正在运行的 Agent，并从该文件读取调用。配置方法见 [OpenTelemetry 指南](https://vinimlo.github.io/highbar/guides/opentelemetry)。
 
 ## 测试已在运行的 Agent
 

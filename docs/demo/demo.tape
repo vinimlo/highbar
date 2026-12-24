@@ -22,7 +22,7 @@ Sleep 1.5s
 Type "highbar run"
 Sleep 300ms
 Enter
-Sleep 6s
+Sleep 8s
 
 Hide
 Type "clear"
@@ -35,7 +35,7 @@ Enter
 Type "highbar run"
 Sleep 300ms
 Enter
-Sleep 6s
+Sleep 8s
 Type "echo $?"
 Sleep 300ms
 Enter
