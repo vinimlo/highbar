@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=1fc05303d2a1 commit=9a64733 -->
+<!-- source: README.md sha256=856ead9d43ee commit=6174125 -->
 
-> このドキュメントはコミット 9a64733 時点の英語版 README の翻訳であり、内容に違いがある場合は英語版の [README.md](README.md) が正となります。
+> このドキュメントはコミット 6174125 時点の英語版 README の翻訳であり、内容に違いがある場合は英語版の [README.md](README.md) が正となります。
 
 <div align="center">
 
@@ -209,6 +209,8 @@ def dispatch(name: str, args: dict, conversation_id: str) -> dict:
 ```json
 {"v": 1, "type": "tool", "ts": 1792983750.215, "fn": "get_order", "args": {"order_id": "1042"}, "result": {"status": "in transit"}, "error": null, "started_at": 1792983750.214, "ended_at": 1792983750.215, "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}
 ```
+
+**すでに OpenTelemetry を使っているエージェント**なら、ツール呼び出しが GenAI または OpenInference の規約に沿ったスパンになっていれば、この 3 つの方法はどれも必要ありません。OpenTelemetry Collector がそのスパンをファイルに書き出し、highbar は動いているエージェントにアタッチして、そのファイルから呼び出しを読み込みます。設定方法は [OpenTelemetry ガイド](https://vinimlo.github.io/highbar/guides/opentelemetry)にあります。
 
 ## すでに動いているエージェントをテストする
 

@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=1fc05303d2a1 commit=9a64733 -->
+<!-- source: README.md sha256=856ead9d43ee commit=6174125 -->
 
-> 이 문서는 커밋 9a64733 시점의 영어 README를 번역한 것이며, 내용이 다를 경우 영어 원문인 [README.md](README.md)가 기준입니다.
+> 이 문서는 커밋 6174125 시점의 영어 README를 번역한 것이며, 내용이 다를 경우 영어 원문인 [README.md](README.md)가 기준입니다.
 
 <div align="center">
 
@@ -210,6 +210,8 @@ def dispatch(name: str, args: dict, conversation_id: str) -> dict:
 ```json
 {"v": 1, "type": "tool", "ts": 1792983750.215, "fn": "get_order", "args": {"order_id": "1042"}, "result": {"status": "in transit"}, "error": null, "started_at": 1792983750.214, "ended_at": 1792983750.215, "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}
 ```
+
+**이미 OpenTelemetry를 쓰는 에이전트**라면, 도구 호출이 GenAI 또는 OpenInference 규약을 따르는 스팬인 경우 이 세 가지 방법이 모두 필요 없습니다. OpenTelemetry Collector가 그 스팬을 파일에 쓰고, highbar는 실행 중인 에이전트에 attach해 그 파일에서 호출을 읽습니다. 설정 방법은 [OpenTelemetry 가이드](https://vinimlo.github.io/highbar/guides/opentelemetry)에 있습니다.
 
 ## 이미 실행 중인 에이전트 테스트하기
 

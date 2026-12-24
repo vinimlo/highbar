@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=1fc05303d2a1 commit=9a64733 -->
+<!-- source: README.md sha256=856ead9d43ee commit=6174125 -->
 
-> Esta é uma tradução do README em inglês no commit `9a64733`, e se as duas versões divergirem vale o [README.md](README.md) em inglês.
+> Esta é uma tradução do README em inglês no commit `6174125`, e se as duas versões divergirem vale o [README.md](README.md) em inglês.
 
 <div align="center">
 
@@ -231,6 +231,11 @@ do teste vindo do header `X-Highbar-Test` em `context`.
 ```json
 {"v": 1, "type": "tool", "ts": 1792983750.215, "fn": "get_order", "args": {"order_id": "1042"}, "result": {"status": "in transit"}, "error": null, "started_at": 1792983750.214, "ended_at": 1792983750.215, "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}
 ```
+
+**Um agente que já usa OpenTelemetry** não precisa de nenhum dos três, desde que as chamadas de
+ferramenta dele sejam spans nas convenções GenAI ou OpenInference. O OpenTelemetry Collector escreve
+esses spans num arquivo, e o highbar se conecta ao agente em execução e lê as chamadas dali. O
+[guia de OpenTelemetry](https://vinimlo.github.io/highbar/guides/opentelemetry) mostra a configuração.
 
 ## Teste um agente que já está rodando
 
