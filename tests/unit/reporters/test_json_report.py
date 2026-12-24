@@ -428,6 +428,27 @@ class TestBody:
         assert (unfinished["turns"], unfinished["cost"]) == (2, {"USD": 0.00021})
         assert unfinished["complete"] is False
 
+    def test_i58_usage_without_a_cost_is_in_the_untagged_totals(self, workdir: Path) -> None:
+        tokens = Usage(input_tokens=100, output_tokens=10)
+        summary = replace(_summary(), untagged=(tokens,))
+
+        data = _finished(workdir / "report.json", _spec_file(workdir), summary)
+
+        jsonschema.Draft202012Validator(_closed(_schema())).validate(data)
+        untagged = data["untagged_totals"]
+        assert (untagged["input_tokens"], untagged["cost"]) == (100, {})
+        assert untagged["warnings"] == ["1 of 1 turn with no cost"]
+        assert data["specs"][0]["untagged_totals"] == untagged
+        assert (data["totals"], data["specs"][0]["totals"]) == (None, None)
+
+    def test_i58_two_currencies_are_kept_apart(self, workdir: Path) -> None:
+        euro, dollar = Usage(cost=1.5, currency="EUR"), Usage(cost=9.0, currency="USD")
+        summary = replace(_summary(), untagged=(euro, dollar))
+
+        data = _finished(workdir / "report.json", _spec_file(workdir), summary)
+
+        assert data["untagged_totals"]["cost"] == {"EUR": 1.5, "USD": 9.0}
+
     def test_stopped_message_is_masked(self, workdir: Path) -> None:
         agent = AgentConfig(endpoint="http://x/chat", secrets={"s3cr3t-value": "TOKEN"})
         spec = Spec(agent=agent, suites=[])

@@ -30,6 +30,7 @@ Responses and tool arguments go in whole, so treat it like a trace file from `--
 | `git_sha` | `HEAD` where highbar ran, which is not always the agent's version. `null` outside a repository. |
 | `summary` | `total`, `passed`, `failed`, `errored` and `variations` of the whole run. |
 | `totals` | [Tokens and cost](#tokens-and-cost) of the whole run. |
+| `untagged_totals` | What the agents spent [for no test of the run](#spend-that-counts-for-no-test), in no other total: the sum of the specs'. `null` when there was none. |
 | `specs` | One entry per spec that started. |
 
 `stopped.reason` is one of `usage_error`, `spec_invalid`, `hooks_invalid`, `no_specs`, `agent_start_failed`, `agent_not_observed`, `budget_exceeded`, `repeated_errors`, `interrupted` and `crashed`. A reason can be added within a version, as `repeated_errors` was, so a reader treats one it does not know as a run that stopped early.
@@ -40,7 +41,7 @@ The file is written before the first message and again on every way out of the r
 - A run that was killed leaves `exit_code: null`.
 - A run whose [`agent.run`](/guides/attach-mode#before-and-after-the-run) setup failed has `stopped.reason: "run_setup_failed"`, exit code 2 and no tests: nothing was sent.
 - An interrupted run keeps the tests that finished, and the test in progress is left out. What its runs already spent is in `stopped.unfinished_totals`, and the terminal says it in one line.
-- A run stopped by `--max-cost` keeps every test that ran, with `stopped.reason: "budget_exceeded"`. The test in progress had time to finish, and the ones after it are not in the file. When the ceiling is passed only at the last test, or by what was read after it, no test was left out, and `complete` is `true`. `stopped.message` says how much of the spend had no test context: that part of an agent highbar started counts for the ceiling and is in no `totals`.
+- A run stopped by `--max-cost` keeps every test that ran, with `stopped.reason: "budget_exceeded"`. The test in progress had time to finish, and the ones after it are not in the file. When the ceiling is passed only at the last test, or by what was read after it, no test was left out, and `complete` is `true`. `stopped.message` says how much of the spend was in [records that count for no test](#spend-that-counts-for-no-test): that part of an agent highbar started counts for the ceiling, is in no `totals`, and is in `untagged_totals`.
 - A run stopped by [`--max-errors`](/reference/cli#max-errors) has `stopped.reason: "repeated_errors"`, `exit_code: 4`, and the line it printed in `stopped.message`, without the body of any reply. Its executions keep the status they had. The test it stopped in is in the file with the executions that ran, as an `error` whose `errors` say how many of its executions ran, and its spec's `complete` is `false`; the tests after it are not in the file. When the last error was the last execution of the last test, nothing was left out, and `complete` is `true`.
 - A run that cannot write the final file exits with 2, whatever its tests did.
 
@@ -53,7 +54,7 @@ The one exception is a command line that highbar cannot read: an unknown option,
 | `key` | The spec's path inside its repository. Outside a repository, the path as given. |
 | `path` | As given on the command line. |
 | `sha256` | Of the file, read before the first test. |
-| `complete`, `summary`, `totals` | As above, for this spec. |
+| `complete`, `summary`, `totals`, `untagged_totals` | As above, for this spec. |
 | `warnings` | What the run warned about. |
 | `suites` | One entry per suite that ran: its `name` and its `totals`. |
 | `tests` | The tests that finished, and the one `--max-errors` stopped in. |
@@ -170,7 +171,7 @@ A turn's `usage` has the fields of the [trace contract](/reference/trace-contrac
 | `turns` | How many turns are behind the numbers, with usage or without. |
 | `input_tokens`, `output_tokens`, `cached_input_tokens`, `llm_calls` | The sum of what is known. `null` when no turn reported it, which is not zero. |
 | `cost` | One sum per currency. |
-| `complete` | `false` when something was left out, or when costs came in more than one currency. |
+| `complete` | `false` when something was left out, or when costs came in more than one currency. It is about the turns of the tests: `true` does not say that the agent spent nothing else, which is in [`untagged_totals`](#spend-that-counts-for-no-test). |
 | `warnings` | What was left out. |
 
 `totals` is `null` at a level where no turn reported usage, with no warning: an agent that writes no usage owes none. Once a turn at that level does, each of these makes the sum partial, holding only the parts that are known:
@@ -183,6 +184,24 @@ A turn's `usage` has the fields of the [trace contract](/reference/trace-contrac
 - A `turn` with usage and no test context, read next to a test's records. It counts for no test, so it is left out of the sum. It marks the turn it was read with and the last turn before it, since either may have made it.
 
 Which turns are counted follows the results: a turn that ran is counted whether or not the test passed, and the test in progress when a run stops is left out. Usage recorded after a test's window closed counts for that test.
+
+### Spend that counts for no test
+
+An agent highbar started can spend outside the turns of the tests. `untagged_totals`, on the run and on each spec, adds up the usage of these records:
+
+- A record with no test context, read next to records that have one, as from an `hb.turn()` in a thread that lost it.
+- A record whose context names a test the run does not have, as from an agent that also works under another conversation id.
+- A record of a test that sent no message, because its [session](/guides/attach-mode#a-session-per-test) `setup` failed after making the agent spend.
+
+It has the shape of `totals`, with `turns` counting the records. None of it is in any `totals`, and [`--max-cost`](/reference/cli#max-cost) counts it. When its cost is known, the terminal says it after the spec's summary:
+
+```
+  2 passed | 0.52s | 200 input tokens | 20 output tokens | 0.2 USD
+
+  ! The agent also spent 18.0 USD in records that count for no test of this run, in no total.
+```
+
+It is `null` when no such record had usage, and always for an [attached agent](/guides/attach-mode), which may be serving someone else. In a run with specs of both kinds, the run's `untagged_totals` is the sum of the agents highbar started only, and its `complete: true` says nothing about the attached ones.
 
 ## JUnit XML
 

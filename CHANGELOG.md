@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- What an agent highbar started spent for no test of the run is in the report, in `untagged_totals` of the run and of each spec, and in one line of the terminal after the spec's summary. It is the usage of records with no test context, whose context names no test of the run, or of a test that sent no message because its session `setup` failed. `--max-cost` counted it, but only a run the ceiling stopped said how much it was, and without the first of the three nothing said it was there: an agent that spent 18 USD under another id ended with `0.2 USD` and `complete: true`. The message of a run the ceiling stopped now says `of it in records that count for no test`, where it said `of it with no test context`, which was true only of the first. `stopped.reason`, `totals`, its `complete`, the tests and the exit codes are the same. Additive: `schema_version` is still 1.
+
 ## 0.3.0
 
 Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.

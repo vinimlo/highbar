@@ -455,6 +455,27 @@ class TestRecordsNoReadCanGiveToOneTest:
         a, b = summary.tests
         assert (a.status, b.status) == (Status.PASSED, Status.PASSED), (a.errors, b.errors)
 
+    @pytest.mark.parametrize("context", [{}, {"test": "someone-else"}])
+    def test_i58_spend_of_no_test_is_kept_once_whatever_is_in_flight(
+        self, context: dict[str, str]
+    ) -> None:
+        """An untagged record is handed to every test in flight: it was still spent once."""
+        both, stray = threading.Barrier(2), Usage(cost=9.0, currency="USD")
+
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            both.wait(5)
+            agent.write(_turn(test_id, Usage(cost=0.1, currency="USD")))
+            agent.write(Window(turns=[TurnRecord(ts=1.0, context=context, usage=stray)]))
+
+        agent = _Agent(script)
+        summary = _runner(agent, jobs=2).run(
+            _spec(Case(trigger="a", expect=SAYS_OK), Case(trigger="b", expect=SAYS_OK))
+        )
+
+        assert agent.most_in_flight == 2
+        assert summary.untagged == (stray, stray)
+        assert summary.untagged_cost == {"USD": 18.0}
+
 
 def _t1_ends_first(usage: Usage) -> _Agent:
     """An agent with t1, t2 and t3 in flight together, where t1 ends first and each spends

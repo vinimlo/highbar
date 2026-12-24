@@ -1154,6 +1154,7 @@ class TestRunner:
             if execution.test_index not in told
             for turn in execution.turns
         )
+        untagged = tuple(self._masked_parts(stray) for stray in list(self._strays))
         tests = tuple(self._outcome(index, seen) for index, seen in reported)
         statuses = [test.status for test in tests]
         return RunSummary(
@@ -1168,9 +1169,10 @@ class TestRunner:
             totals=add_up(usage for test in tests for usage in test.usages),
             suites=_suites(tests),
             stopped=self._mask(self._stopped),
-            untagged_cost=_cost_of(self._masked_parts(stray) for stray in self._strays),
+            untagged_cost=_cost_of(untagged),
             stop_reason=self._stop_reason,
             unfinished=unfinished,
+            untagged=untagged,
             watched_ms=min(
                 (test.watched_ms for test in tests if test.watched_ms is not None), default=None
             ),
@@ -2292,10 +2294,12 @@ class TestRunner:
             self._stopped = stop_message(count, cause, name)
 
     def _untagged_share(self, over: Mapping[str, float]) -> str:
-        """How much of ``over`` had no test context: why the totals show less than that."""
+        """How much of ``over`` counts for no test: why the totals show less than that."""
         costs = add_costs(self._spent_untagged, _cost_of(self._strays))
         shares = {name: cost for name, cost in costs.items() if name in over and cost}
-        return f" ({_amounts(shares)} of it with no test context, in no total)" if shares else ""
+        if not shares:
+            return ""
+        return f" ({_amounts(shares)} of it in records that count for no test, in no total)"
 
     def _unmetered(self, usage: Usage | None) -> bool:
         """--max-cost could not count all of a turn: its own cost, or usage next to it."""
