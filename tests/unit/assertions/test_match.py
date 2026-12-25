@@ -1080,7 +1080,7 @@ class TestAnObjectLookedForInAList:
     @pytest.mark.parametrize(
         ("operand", "item"),
         [
-            ({"note": {"contains": "refund\n"}}, {"note": "refund it"}),
+            ({"by": {"equals": {"id": 1}}}, {"by": {"id": "1"}}),
             ({"tags": {"contains": "42"}}, {"tags": [42]}),
             ({"ids": [1, 2]}, {"ids": ["1", "2"]}),
         ],
@@ -1094,6 +1094,9 @@ class TestAnObjectLookedForInAList:
         ("operand", "item"),
         [
             ({"note": {"contains": "refund"}}, {"note": None}),
+            ({"note": {"contains": "\n"}}, {"note": "one line"}),
+            ({"note": {"matches": "END\n"}}, {"note": "ENDING"}),
+            ({"note": "a"}, {"note": "a\n\n"}),
             ({"ids": [1, 2]}, {"ids": ["1"]}),
             ({"ids": [1, 2]}, {"ids": ["1", "3"]}),
         ],

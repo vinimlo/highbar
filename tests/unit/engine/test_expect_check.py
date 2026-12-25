@@ -261,13 +261,12 @@ class TestRun:
 
         def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
             sent.append(test_id)
-            if len(sent) > 1:
-                return Window()
-            return Window(), _calls("end_session")(message, test_id)
+            own = _calls("lookup")(message, test_id)
+            return (own, _calls("end_session")(message, test_id)) if len(sent) == 1 else own
 
         class Reads(_Checks):
             def check(self, target: str, ctx: CheckContext) -> list[str]:
-                return [] if [*ctx.tools, *ctx.turns] else ["still open"]
+                return [f"{[tool.fn for tool in ctx.tools]}, {len(ctx.turns)} turn"]
 
         both = Expect(forbid=("refund",), check=CHECK)
 
@@ -279,7 +278,7 @@ class TestRun:
         )
 
         assert [test.status for test in summary.tests] == [Status.PASSED, Status.FAILED]
-        assert summary.tests[1].errors == ("still open",)
+        assert summary.tests[1].errors == ("['lookup'], 1 turn",)
 
     def test_hb12_a_failure_of_highbars_own_checks_stays_a_failure(self) -> None:
         """A failure is a failure, whatever else could not be checked (combine())."""

@@ -300,7 +300,12 @@ def _check_matchers(loader: _StrictLoader, node: yaml.Node | None, checked: set[
 def _check_typed(loader: _StrictLoader, matcher: str, node: yaml.Node) -> None:
     """Refuse a number or a boolean that does not read back as typed, at any depth."""
     if not isinstance(node, yaml.ScalarNode):
-        for value in (*_entries(node).values(), *_items(node)):
+        entries = _entries(node)
+        if matcher in ONE_VALUE_NEGATIVES and MATCHER_KEYS.issuperset(entries):
+            # A field that is searched for a text decides whether the item is absent.
+            for name in (*SUBSTRING_KEYS, *REGEX_KEYS):
+                _check_line_break(name, entries.get(name))
+        for value in (*entries.values(), *_items(node)):
             _check_typed(loader, matcher, value)
         return
     if node.tag == "tag:yaml.org,2002:str":

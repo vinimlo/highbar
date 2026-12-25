@@ -49,7 +49,7 @@ def _tool(fn: str, **context: object) -> Trace:
     return Trace(fn=fn, args={}, result=None, started_at=1.0, ended_at=1.1, context=context)
 
 
-def _turn(**context: str) -> TurnRecord:
+def _turn(**context: object) -> TurnRecord:
     return TurnRecord(ts=1.0, context=context)
 
 
@@ -386,20 +386,39 @@ class TestAKeyNoRecordHas:
         assert [t.usages for t in wrong.tests] == [t.usages for t in right.tests]
         assert wrong.untagged_cost == right.untagged_cost
 
+    @pytest.mark.parametrize("managed", [True, False])
+    @pytest.mark.parametrize(
+        ("late", "expect"),
+        [
+            pytest.param(lambda t: Window(tools=[_tool("a", test=t)]), CALLS_LOOKUP, id="calls"),
+            pytest.param(lambda t: Window(tools=[_tool("a", test=t)]), GUARDRAIL, id="none"),
+            pytest.param(lambda t: Window(tools=[_tool("a", test=t)]), FORBIDS, id="forbids"),
+            pytest.param(lambda t: Window(turns=[_spent(80, test=t)]), UNDER_100, id="budget"),
+        ],
+    )
+    def test_with_nothing_of_its_own_the_next_test_is_not_observed(
+        self, late: Callable[[str], Window], expect: Expect, managed: bool
+    ) -> None:
+        """The records read while it ran are of another: no proof of what it did or did not."""
+        for correlate in (self.TSET, None):
+            summary = self._summary(
+                self._late(late), SAYS_OK, expect, correlate=correlate, managed=managed
+            )
+
+            assert summary.tests[1].status is Status.ERROR
+            (error,) = summary.tests[1].errors
+            assert expect is self.UNDER_100 or "other executions (context keys: test)" in error
+
     def test_one_late_call_costs_one_run(self) -> None:
-        agent = self._refund()
+        agent = self._late(
+            lambda t: Window(tools=[_tool("refund", test=t)]),
+            lambda t: Window(tools=[_tool("lookup", test=t)]),
+        )
         case = Case(trigger="a", expect=self.FORBIDS, runs=3, min_pass=2)
 
         _, _, reporter = _run([case], agent, correlate=self.TSET)
 
         assert _summary(reporter).tests[0].status is Status.PASSED
-
-    def test_with_nothing_of_its_own_the_next_test_does_not_pass_on_it(self) -> None:
-        lookup = self._late(lambda t: Window(tools=[_tool("lookup", test=t)]))
-        usage = self._late(lambda t: Window(turns=[_spent(80, test=t)]))
-
-        assert self._summary(lookup, SAYS_OK, CALLS_LOOKUP).tests[1].status is Status.FAILED
-        assert self._summary(usage, SAYS_OK, self.UNDER_100).tests[1].status is Status.ERROR
 
     @pytest.mark.parametrize(
         "context",
@@ -429,26 +448,29 @@ class TestAKeyNoRecordHas:
 
         assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
 
-    def test_a_record_of_another_test_by_its_other_key_is_not_this_ones(self) -> None:
-        """`test` says whose it is, and the id elsewhere does not outweigh it."""
-        ids: list[str] = []
-
-        def script(message: str, test_id: str) -> Window:
-            ids.append(test_id)
-            return Window(tools=[_tool("refund", test=test_id, account=ids[0])])
-
-        correlate = {"test": "{{test.id}}", "tset": "{{test.id}}"}
+    def test_a_context_whose_other_key_disagrees_says_nothing(self) -> None:
+        """`test` says it is the second test's, and its parent is the first's conversation."""
+        first, second = f"{7:032x}", f"{8:032x}"
+        agent = self._late(
+            lambda _: Window(), lambda t: Window(tools=[_tool("refund", test=t, parent=first)])
+        )
         refunds = Expect(function_calls=[FunctionCallExpect(name="refund")])
-        summary = self._summary(FakeAgent(script), refunds, refunds, correlate=correlate)
 
-        assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
+        results, _, _ = _run(
+            [Case(trigger="a", expect=refunds)] * 2,
+            agent,
+            correlate={"test": "{{test.id}}", "conversation_id": "{{session.id}}"},
+            session=_Sessions({"id": first}, {"id": second}),
+        )
+
+        assert [result.status for _, result in results] == [Status.PASSED, Status.PASSED]
 
     @pytest.mark.parametrize(
         ("key", "ids", "found"),
         [
-            pytest.param("converstion_id", (7, 8), True, id="misspelled, and a short id"),
-            pytest.param("thread_id", (f"{7:032x}", f"{8:032x}"), True, id="no other has the id"),
-            pytest.param("user_id", (7, 8), False, id="a short id under a key of its own"),
+            pytest.param("converstion_id", (f"{7:032x}", f"{8:032x}"), True, id="misspelled"),
+            pytest.param("thread_id", (f"{7:032x}", f"{8:032x}"), True, id="another name"),
+            pytest.param("version_id", (7, 8), False, id="a short id may be of anything"),
             pytest.param("thread_id", (f"{7:032x}",) * 2, False, id="an id the tests share"),
         ],
     )
@@ -468,6 +490,26 @@ class TestAKeyNoRecordHas:
 
         first = _summary(reporter).tests[0]
         assert first.status is (Status.FAILED if found else Status.PASSED)
+
+    def test_a_conversations_id_says_nothing_beside_records_with_the_right_key(self) -> None:
+        """The agent writes the key, so a call without it may be of a fork of that conversation:
+        nothing says whose it is, as for any call with no key next to tagged ones."""
+        first, second = f"{7:032x}", f"{8:032x}"
+        ids = iter((first, second))
+
+        def script(message: str, test_id: str) -> Window:
+            conversation = next(ids)
+            forked = [_tool("refund", forked_from=first)] if conversation == second else []
+            return Window(turns=[_turn(conversation_id=conversation)], tools=forked)
+
+        results, _, _ = _run(
+            [Case(trigger="a", expect=e) for e in (SAYS_OK, self.FORBIDS)],
+            FakeAgent(script),
+            correlate={"conversation_id": "{{session.id}}"},
+            session=_Sessions({"id": first}, {"id": second}),
+        )
+
+        assert [result.status for _, result in results] == [Status.PASSED, Status.ERROR]
 
     def test_a_value_every_test_has_says_nothing(self) -> None:
         """`{{run.id}}` and a constant are of no test, however long."""
