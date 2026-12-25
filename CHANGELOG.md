@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `not_contains` and `not_icontains` with a list, such as `text: {not_contains: [refund, delete]}`, are refused when the spec loads, in a value of `params`, `result` or `returns`. The check read as "none of these", but it looked for the whole list as one value, so it was green on a text that said both, and on a list that held one of them. For none of several texts, write `not_matches: "refund|delete"`. An object made only of matcher names (`not_contains: {contains: refund}`) is refused for the same reason.
+- `contains`, `icontains`, `not_contains` and `not_icontains` with `null` or an object no longer hold on a text. The operand was compared as its Python form, so `not_contains:` with nothing after the colon looked for "None" and was green on almost any text. In a list, where an item can be `null` or an object, they work as before.
+- A key that is not text inside `params`, `result` or `returns`, like `1` or `on` without quotes, is refused when the spec loads: `the key 1 is not text (quote it)`. It matched no call, so the test always failed, and was green for that alone with `expect_status: failed`.
+
 ## 0.3.0
 
 Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.

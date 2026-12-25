@@ -185,7 +185,7 @@ Used in `response`, in values of `params` and `result`, and in `error`:
 |---|---|
 | `equals` | Exactly this value. A boolean is never a number, here, in `in`, `contains` and a plain value. |
 | `contains` / `icontains` | Contains the text (`i`: ignoring case); for a list, has the item. |
-| `not_contains` / `not_icontains` | Does not. |
+| `not_contains` / `not_icontains` | Does not. One value: a list as the operand is refused (`not_matches: "a\|b"` says none of several texts). |
 | `matches` / `not_matches` | A regular expression is found (Python `re.search`), or is not. **Case-sensitive.** Checked when the spec is loaded. |
 | `imatches` / `not_imatches` | The same, ignoring case. `(?i)` at the start of a pattern does the same in `matches`. |
 | `lt` / `lte` / `gt` / `gte` | A number below, at most, above, or at least the operand, which must be a finite number. Only in `params` and `result`. |
@@ -194,4 +194,4 @@ Used in `response`, in values of `params` and `result`, and in `error`:
 | `contains_all` | Contains each listed item, as `contains` does (a list with at least one). Only in `params` and `result`. |
 | `any` / `all` | A list where some item, or every item, matches the operand, which is any expected value. `all` fails on an empty list. Only in `params` and `result`. |
 
-Negative matchers fail on a value with no text form, such as an object, `null` or a boolean, and every text matcher fails on a boolean or with one as its operand. An empty text operand is refused; `equals` takes one. An empty object as a value checks that the key is there and holds an object. A bound fails on a value that is not a number (a numeric string and a boolean included), and a length on a value that is not a list. Templates (<code v-pre>{{previous.*}}</code>) are only allowed in triggers.
+Negative matchers fail on a value with no text form, such as an object, `null` or a boolean, and every text matcher fails on a boolean or with one as its operand. So does `contains`, and its `i` and `not_` forms, on a text with `null`, a list or an object as its operand. The keys of an expected object are text: quote `"1"` and `"on"`. An empty text operand is refused; `equals` takes one. An empty object as a value checks that the key is there and holds an object. A bound fails on a value that is not a number (a numeric string and a boolean included), and a length on a value that is not a list. Templates (<code v-pre>{{previous.*}}</code>) are only allowed in triggers.

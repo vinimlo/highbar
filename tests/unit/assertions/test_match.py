@@ -905,3 +905,35 @@ class TestHB46ABooleanHasNoText:
         assert subset_match({"x": {"matches": r"^\d+\.5$"}}, {"x": 2.5}) is True
         assert subset_match({"x": {"not_contains": "x"}}, {"x": "abc"}) is True
         assert subset_match({"x": {"contains": True}}, {"x": [False, True]}) is True
+
+
+class TestAnOperandThatIsNotText:
+    """An operand with no text form read as its Python repr: `not_contains: [refund, delete]`
+    looked for "['refund', 'delete']", which no text has, so the check was green on a text
+    that said both. It cannot be evaluated: positive and negative checks fail.
+    """
+
+    @pytest.mark.parametrize("name", ["not_contains", "not_icontains"])
+    @pytest.mark.parametrize("operand", [None, ["refund", "delete"], {"word": "refund"}])
+    def test_a_negative_does_not_hold_on_a_text(self, name: str, operand: object) -> None:
+        assert subset_match({"x": {name: operand}}, {"x": "I will refund and delete"}) is False
+
+    @pytest.mark.parametrize(
+        ("matcher", "actual"),
+        [
+            ({"contains": None}, "None of it"),
+            ({"icontains": None}, "none of it"),
+            ({"contains": ["a"]}, "['a']"),
+            ({"contains_all": [None]}, "None of it"),
+        ],
+    )
+    def test_a_positive_does_not_hold_on_its_repr(
+        self, matcher: dict[str, object], actual: str
+    ) -> None:
+        assert subset_match({"x": matcher}, {"x": actual}) is False
+
+    def test_a_list_can_still_be_asked_for_a_null_or_an_object(self) -> None:
+        assert subset_match({"x": {"not_contains": None}}, {"x": ["a"]}) is True
+        assert subset_match({"x": {"not_contains": None}}, {"x": ["a", None]}) is False
+        assert subset_match({"x": {"contains": {"id": 1}}}, {"x": [{"id": 1}]}) is True
+        assert subset_match({"x": {"not_contains": {"id": 1}}}, {"x": [{"id": 1}]}) is False

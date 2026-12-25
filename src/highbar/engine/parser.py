@@ -1470,6 +1470,7 @@ def _parse_function_call(raw: Any, where: str) -> FunctionCallExpect:
                 f"{where}.{field}: templates are only resolved in triggers; "
                 "here '{{...}}' would be compared as literal text"
             )
+        _check_text_keys(value, f"{where}.{field}")
         # A malformed matcher must fail at `highbar validate`, not in the middle of a run.
         # The keys at the top are argument names, as `subset_match` reads them: a tool
         # may well take an argument called `gt` or `len`, so only their values are
@@ -1489,6 +1490,20 @@ def _parse_function_call(raw: Any, where: str) -> FunctionCallExpect:
     )
 
 
+def _check_text_keys(value: Any, where: str) -> None:
+    """Refuse a key that is not text, at any depth, `equals` included.
+
+    A call is read from JSON, where every key is text, so it matched none: always red,
+    and green with `expect_status: failed`.
+    """
+    for key, item in (as_dict(value) or {}).items():
+        if not isinstance(key, str):
+            raise SpecError(f"{where}: the key {key!r} is not text (quote it)")
+        _check_text_keys(item, f"{where}.{key}")
+    for index, item in enumerate(as_list(value) or []):
+        _check_text_keys(item, f"{where}[{index}]")
+
+
 def _parse_returns(raw: dict[str, Any], where: str) -> Any:
     """The whole return value, as any expected value (HB-37). None: not checked."""
     if "returns" not in raw:
@@ -1504,6 +1519,7 @@ def _parse_returns(raw: dict[str, Any], where: str) -> Any:
             f"{where}.returns: templates are only resolved in triggers; "
             "here '{{...}}' would be compared as literal text"
         )
+    _check_text_keys(value, f"{where}.returns")
     try:
         validate_expected(value, f"{where}.returns")
     except ValueError as e:
