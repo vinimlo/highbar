@@ -1066,6 +1066,56 @@ class TestAnObjectLookedForInAList:
         assert subset_match({"x": {"not_icontains": {"n": "ANA"}}}, {"x": [{"n": "ana"}]}) is False
         assert subset_match({"x": {"not_contains": {"n": "ANA"}}}, {"x": [{"n": "ana"}]}) is True
 
+    @pytest.mark.parametrize("name", ["not_contains", "not_icontains"])
+    def test_a_last_line_break_is_no_difference_in_a_field(self, name: str) -> None:
+        """`content: |` keeps one, and the file may have it or not: neither is absence."""
+        for asked, came in (("hello\n", "hello"), ("hello", "hello\n"), ("hello\n", "hello\n")):
+            operand = {"path": "a.txt", "content": asked}
+            files = [{"path": "a.txt", "content": came}]
+            assert subset_match({"x": {name: operand}}, {"x": files}) is False
+        other = [{"path": "a.txt", "content": "bye\n"}]
+        operand = {"path": "a.txt", "content": "hello\n"}
+        assert subset_match({"x": {name: operand}}, {"x": other}) is True
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            ({"note": {"contains": "refund\n"}}, {"note": "refund it"}),
+            ({"tags": {"contains": "42"}}, {"tags": [42]}),
+            ({"ids": [1, 2]}, {"ids": ["1", "2"]}),
+        ],
+    )
+    def test_nor_is_what_a_matcher_or_a_list_in_a_field_cannot_tell(
+        self, operand: object, item: object
+    ) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": [item]}) is False
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            ({"note": {"contains": "refund"}}, {"note": None}),
+            ({"ids": [1, 2]}, {"ids": ["1"]}),
+            ({"ids": [1, 2]}, {"ids": ["1", "3"]}),
+        ],
+    )
+    def test_what_such_a_field_says_otherwise_is(self, operand: object, item: object) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": [item]}) is True
+
+    def test_the_whole_item_in_another_type_or_case_is_not_absent_either(self) -> None:
+        exact = {"not_contains": {"equals": {"id": 1}}}
+        assert subset_match({"x": exact}, {"x": [{"id": "1"}]}) is False
+        assert subset_match({"x": exact}, {"x": [{"id": "1", "title": "a"}]}) is True
+        rows = {"not_contains": {"equals": [1, 2]}}
+        assert subset_match({"x": rows}, {"x": [["1", "2"]]}) is False
+        name = {"not_icontains": {"equals": {"name": "anna"}}}
+        assert subset_match({"x": name}, {"x": [{"name": "Anna"}]}) is False
+
+    @pytest.mark.parametrize("name", ["contains", "icontains", "not_contains", "not_icontains"])
+    @pytest.mark.parametrize("value", ["", "ab", 1])
+    def test_a_text_has_no_items_to_ask_for(self, name: str, value: object) -> None:
+        """`contains: {equals: ""}` held on every text."""
+        assert subset_match({"x": {name: {"equals": value}}}, {"x": "xab1x"}) is False
+
     def test_equals_asks_for_the_whole_item(self) -> None:
         """The way out for an object that looks like a matcher, and for a list of lists."""
         whole = {"not_contains": {"equals": {"id": 1}}}

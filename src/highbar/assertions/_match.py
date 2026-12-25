@@ -108,30 +108,44 @@ def _same_but_for_type(a: Any, b: Any) -> bool:
         return False
 
 
-def _may_be(operand: Any, item: Any, *, ignore_case: bool) -> bool:
+def _may_be(operand: Any, item: Any, *, ignore_case: bool, whole: bool) -> bool:
     """The item is not the operand, and no evidence that the operand is absent either.
 
     It says the same in another type, or it is an object with every field asked for:
-    `{id: 1}` against `{id: 1, title: "x"}`.
+    `{id: 1}` against `{id: 1, title: "x"}`, unless ``whole`` asks for those fields only.
     """
-    if as_dict(operand):
-        return _not_ruled_out(operand, item, ignore_case=ignore_case)
+    if as_dict(operand) or as_list(operand):
+        return _not_ruled_out(operand, item, ignore_case=ignore_case, whole=whole)
     return _same_but_for_type(operand, item)
 
 
-def _not_ruled_out(expected: Any, actual: Any, *, ignore_case: bool) -> bool:
+def _not_ruled_out(expected: Any, actual: Any, *, ignore_case: bool, whole: bool) -> bool:
     """`value_match`, where a field that cannot be told counts as one that may match."""
-    if _is_matcher(expected):
+
+    def again(value: Any, other: Any, *, whole: bool = whole) -> bool:
+        return _not_ruled_out(value, other, ignore_case=ignore_case, whole=whole)
+
+    if not whole and _is_matcher(expected):
         return all(_may_hold(key, operand, actual) for key, operand in expected.items())
     fields, actual_fields = as_dict(expected), as_dict(actual)
     if fields is not None:
-        return actual_fields is not None and all(
-            key in actual_fields
-            and _not_ruled_out(value, actual_fields[key], ignore_case=ignore_case)
-            for key, value in fields.items()
+        return (
+            actual_fields is not None
+            and not (whole and len(fields) != len(actual_fields))
+            and all(key in actual_fields for key in fields)
+            and all(again(value, actual_fields[key]) for key, value in fields.items())
         )
-    if ignore_case and isinstance(expected, str) and isinstance(actual, str):
-        return expected.casefold() == actual.casefold()
+    items, actual_items = as_list(expected), as_list(actual)
+    if items is not None and actual_items is not None:
+        # A list is compared whole, wherever it is.
+        return len(items) == len(actual_items) and all(
+            again(a, b, whole=True) for a, b in zip(items, actual_items, strict=True)
+        )
+    if isinstance(expected, str) and isinstance(actual, str):
+        if not whole:
+            # `|` keeps the last line break of a block, and the value may not have it.
+            expected, actual = expected.rstrip("\n"), actual.rstrip("\n")
+        return expected == actual or (ignore_case and expected.casefold() == actual.casefold())
     return same_value(expected, actual) or _same_but_for_type(expected, actual)
 
 
@@ -139,16 +153,20 @@ def _may_hold(key: str, operand: Any, actual: Any) -> bool:
     """Whether a matcher holds, or fails only because the value is of another type."""
     if _CONDITIONS[key](actual, operand):
         return True
+    if isinstance(operand, str) and operand.endswith("\n"):
+        return _may_hold(key, operand.rstrip("\n"), actual)
     if key in NEGATIVE_KEYS:
         # Neither it nor its positive holds: the value has no text to look at.
         return not _CONDITIONS[key.removeprefix("not_")](actual, operand)
+    if key in ("contains", "icontains") and as_list(actual) is not None:
+        return _contains(actual, operand, ignore_case=key == "icontains") is None
     if key in NUMBER_KEYS and isinstance(actual, str):
         try:
             return _CONDITIONS[key](float(actual), operand)
         except ValueError:
             return False
     if key in ("equals", "in"):
-        options: list[Any] = operand if key == "in" else [operand]
+        options = cast("list[Any]", operand) if key == "in" else [operand]
         return any(_same_but_for_type(option, actual) for option in options)
     return False
 
@@ -171,10 +189,14 @@ def _contains(actual: Any, operand: Any, *, ignore_case: bool) -> bool | None:
             found = any(isinstance(item, str) and item.casefold() == folded for item in items)
         else:
             found = any(same_value(operand, item) for item in items)
-        if found or (whole is not None and as_dict(operand) is not None):
-            return found
-        return None if any(_may_be(operand, i, ignore_case=ignore_case) for i in items) else False
+        if found:
+            return True
+        exact = whole is not None
+        may_be = any(_may_be(operand, i, ignore_case=ignore_case, whole=exact) for i in items)
+        return None if may_be else False
 
+    if whole is not None:
+        return None  # one whole item, of what has no items
     text = _as_text(actual)
     if text is None or isinstance(operand, bool) or not isinstance(operand, (str, int, float)):
         # Nothing else is text either: `contains: true` held on "untrue", and

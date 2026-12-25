@@ -246,4 +246,4 @@ In attach mode, a test that checks tool calls needs at least one record of its o
 - the records read carry no context, so they cannot be told from other traffic;
 - the records carry context, but not the keys of `agent.correlate`. If one has the value the spec looks for under another key, the message names it.
 
-With `agent.start`, highbar reads a trace file of its own, and records without the keys count for the test whose window they fall in, with a warning. A call that arrives late with the value of an earlier test under another key is held against that test, and does not decide the one it landed in: a test that passes only with it is an error.
+With `agent.start`, highbar reads a trace file of its own, and records without the keys count for the test whose window they fall in, with a warning. A late one that has a test's value under another key counts for that test.

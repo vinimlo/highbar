@@ -255,8 +255,8 @@ class TestRun:
         assert "expect.check raised ValueError: no database" in test.errors
 
     def test_the_late_call_of_another_test_is_not_read_as_this_ones(self) -> None:
-        """agent.correlate names `tset`, and the agent writes `test`: the value still says
-        that the call in the second window is of the first test."""
+        """agent.correlate names `tset`, and the agent writes `test`: the id still says that
+        the records in the second window are of the first test."""
         sent: list[str] = []
 
         def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
@@ -267,7 +267,7 @@ class TestRun:
 
         class Reads(_Checks):
             def check(self, target: str, ctx: CheckContext) -> list[str]:
-                return [] if any(t.fn == "end_session" for t in ctx.tools) else ["still open"]
+                return [] if [*ctx.tools, *ctx.turns] else ["still open"]
 
         both = Expect(forbid=("refund",), check=CHECK)
 
@@ -278,8 +278,8 @@ class TestRun:
             correlate={"tset": "{{test.id}}"},
         )
 
-        assert [test.status for test in summary.tests] == [Status.PASSED, Status.ERROR]
-        assert "another test's value in its context" in summary.tests[1].errors[0]
+        assert [test.status for test in summary.tests] == [Status.PASSED, Status.FAILED]
+        assert summary.tests[1].errors == ("still open",)
 
     def test_hb12_a_failure_of_highbars_own_checks_stays_a_failure(self) -> None:
         """A failure is a failure, whatever else could not be checked (combine())."""
