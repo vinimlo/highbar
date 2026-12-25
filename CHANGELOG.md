@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A key of `agent.correlate` that is not text, like the `1` in `correlate: {1: "{{test.id}}"}`, is refused when the spec loads: `agent.correlate: the key 1 is not text (quote it)`. The spec used to load, and the key matched no record, because every key of a trace record is text. The records the agent had tagged counted as untagged, so a forbidden call made after the reply could leave the test that made it green, with a warning as the only sign.
+
 ## 0.3.0
 
 Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.

@@ -981,6 +981,11 @@ def _parse_correlate(raw: Any, has_session: bool, has_run: bool) -> dict[str, An
             '(e.g. {conversation_id: "{{session.conversation_id}}"})'
         )
     for key, value in correlate.items():
+        if not isinstance(key, str):
+            # Every key of a record is text, so this one would match none: the agent's
+            # tagged records would count as untagged, and a late call would leave the
+            # test that made it green.
+            raise SpecError(f"{where}: the key {key!r} is not text (quote it)")
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
             raise SpecError(f"{where}.{key}: must be text, a number or a placeholder")
     check_placeholders(

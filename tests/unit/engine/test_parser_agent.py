@@ -360,6 +360,27 @@ correlate: {conversation_id: "{{session.conversation_id}}"}
         with pytest.raises(SpecError, match="correlate must be a non-empty mapping"):
             parse_spec(_spec(tmp_path, ATTACH + "correlate: {}\n"))
 
+    @pytest.mark.parametrize(
+        ("key", "read_as"), [("1", "1"), ("01", "1"), ("on", "True"), ("null", "None")]
+    )
+    def test_correlate_refuses_a_key_that_is_not_text(
+        self, tmp_path: Path, key: str, read_as: str
+    ) -> None:
+        """Every key of a trace record is text, so this one would match none. The records
+        would count as untagged, and a forbidden call made after the reply would leave its
+        own test green. Beside a good key it does the same."""
+        spec = _spec(tmp_path, ATTACH + f'correlate: {{test: "{{{{test.id}}}}", {key}: "c1"}}\n')
+
+        with pytest.raises(
+            SpecError, match=rf"agent\.correlate: the key {read_as} is not text \(quote it\)"
+        ):
+            parse_spec(spec)
+
+    def test_correlate_takes_a_number_in_quotes_as_a_key(self, tmp_path: Path) -> None:
+        spec = _spec(tmp_path, ATTACH + 'correlate: {"1": "{{test.id}}"}\n')
+
+        assert parse_spec(spec).agent.correlate == {"1": "{{test.id}}"}
+
 
 class TestSessionInTriggers:
     """HB-20 v1: {{session.*}} in a trigger, checked when the spec loads."""
