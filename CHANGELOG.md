@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The project's page on PyPI shows the demo, and its links to the translations, the license and CONTRIBUTING.md open. They were paths of the repository, which PyPI looks for on its own site. When the package is built they now become addresses of the version's tag on GitHub, and a test refuses a path that would be left as it is.
+
 ## 0.3.0
 
 Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.
