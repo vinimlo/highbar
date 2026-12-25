@@ -49,7 +49,11 @@ expect:
 | `contains_all` | contains each listed item, as `contains` does: every piece of text, or every item of a list. |
 | `any`, `all` | is a list where some item, or every item, matches the operand. The operand is any expected value: an object compared as `params` is, or a matcher. |
 
-A value that has no text form (an object, a list) never satisfies a negative matcher: "it does not contain the card number" is not evidence when there is no text to look at.
+A value that has no text form (an object, a list) never satisfies a negative matcher: "it does not contain the card number" is not evidence when there is no text to look at. The same goes for what it looks for: `null` or an object can be an item of a list, never part of a text, so on a text the check fails.
+
+`not_contains` takes one value. For "none of these words", use a regular expression, `text: {not_matches: "refund|delete"}`, and for the items of a list, `tags: {all: {not_matches: "^(private|internal)$"}}`. `not_contains: [refund, delete]` is refused when the spec loads: it would look for the whole list as one value, which is hardly ever there, so the check would be green on a message that says both.
+
+A key inside `params`, `result` or `returns` is text, as in JSON. YAML reads `1`, `on` and `null` as something else, so write them in quotes (`"on": true`); without them the spec is refused.
 
 An empty text in a matcher (`contains: ""`, `matches: ""`) is refused when the spec loads: `""` is in every text, so it checks nothing. To compare with an empty text, write `{equals: ""}`. An empty object is a check: `options: {}` says that `options` is there and is an object, whatever it holds; `{equals: {}}` says it is an empty one.
 

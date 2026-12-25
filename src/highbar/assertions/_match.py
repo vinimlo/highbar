@@ -101,8 +101,9 @@ def _contains(actual: Any, operand: Any, *, ignore_case: bool) -> bool | None:
         return any(same_value(operand, item) for item in items)
 
     text = _as_text(actual)
-    if text is None or isinstance(operand, bool):
-        # A boolean operand is not text either: `contains: true` held on "untrue".
+    if text is None or operand is None or isinstance(operand, (bool, dict, list)):
+        # None of these is text either: `contains: true` held on "untrue", and
+        # `not_contains: [a, b]` looked for "['a', 'b']", which is in no text.
         return None
     needle = str(operand)
     if ignore_case:
@@ -241,6 +242,8 @@ LENGTH_KEYS = ("len", "len_lte")
 # Their operand is a list of values: an empty one would make a check that cannot hold
 # (`in`) or cannot fail (`contains_all`).
 LIST_OPERAND_KEYS = ("in", "contains_all")
+# They look for one value in the list or the text, compared as written.
+ONE_VALUE_NEGATIVES = ("not_contains", "not_icontains")
 # Their operand is an expected value for each item, matchers included.
 ITEM_KEYS = ("any", "all")
 
@@ -424,6 +427,18 @@ def validate_expected(expected: Any, where: str) -> None:
             # "" is in every text and an empty pattern matches every text: a positive check
             # that cannot fail, or a negative one that cannot pass, as `response` refuses.
             msg = f"{where}: '{key}' cannot be empty"
+            raise ValueError(msg)
+
+    for key in ONE_VALUE_NEGATIVES:
+        operand = mapping.get(key)
+        if as_list(operand) is not None or _is_matcher(operand):
+            # Written to say "none of these", and green on a list that has one of them:
+            # the operand is compared whole with each item.
+            msg = (
+                f"{where}: '{key}' looks for one value as written, so {operand!r} would "
+                "hardly ever fail; for none of several texts use not_matches: 'a|b' "
+                "(inside 'all' for the items of a list)"
+            )
             raise ValueError(msg)
 
     for key in REGEX_KEYS:

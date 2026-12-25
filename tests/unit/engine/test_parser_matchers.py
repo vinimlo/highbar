@@ -336,3 +336,73 @@ def test_review_82_a_null_operand_is_named_as_the_yaml_author_wrote_it(tmp_path:
         parse_spec(_spec_with_error(tmp_path, "{not_contains: }"))
     assert "an empty value (null)" in str(raised.value)
     assert "None" not in str(raised.value)
+
+
+NONE_OF = r"looks for one value as written"
+
+
+@pytest.mark.parametrize("name", ["not_contains", "not_icontains"])
+@pytest.mark.parametrize("operand", ["[refund, delete]", "[]", '{contains: "refund"}'])
+def test_a_negative_that_holds_on_almost_anything_does_not_load(
+    tmp_path: Path, name: str, operand: str
+) -> None:
+    # `not_contains: [a, b]` reads as "none of these", and compared the whole list with
+    # each item: green on ["a"].
+    with pytest.raises(SpecError, match=NONE_OF):
+        parse_spec(_spec_with_params(tmp_path, f"{{tags: {{{name}: {operand}}}}}"))
+
+
+def test_a_negative_with_a_list_inside_all_does_not_load(tmp_path: Path) -> None:
+    with pytest.raises(SpecError, match=NONE_OF):
+        parse_spec(_spec_with_params(tmp_path, "{tags: {all: {not_contains: [a, b]}}}"))
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        "{tags: {not_contains: private}}",
+        "{ids: {not_contains: 42}}",
+        "{ids: {not_contains: null}}",  # no null in the list
+        "{docs: {not_contains: {id: 1}}}",
+        "{rows: {contains: [1, 2]}}",
+    ],
+)
+def test_an_operand_that_can_be_an_item_still_loads(tmp_path: Path, params: str) -> None:
+    parse_spec(_spec_with_params(tmp_path, params))
+
+
+@pytest.mark.parametrize("field", ["params", "result", "returns"])
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [
+        ("{1: x}", "1"),
+        ("{on: x}", "True"),
+        ("{filter: {null: x}}", "None"),
+        ("{items: [{1: x}]}", "1"),
+        ("{filter: {equals: {1: x}}}", "1"),
+    ],
+)
+def test_an_expected_key_that_is_not_text_does_not_load(
+    tmp_path: Path, field: str, value: str, key: str
+) -> None:
+    # JSON has only text keys, so it matched no call, and a test with
+    # `expect_status: failed` was green for that alone.
+    spec = tmp_path / "test.highbar.yaml"
+    spec.write_text(
+        textwrap.dedent(
+            f"""
+            agent: {{start: "python a.py", endpoint: "http://127.0.0.1:1/chat"}}
+            suites:
+              - name: s
+                tests:
+                  - trigger: hi
+                    expect: {{function_calls: [{{name: search, {field}: {value}}}]}}
+            """
+        )
+    )
+    with pytest.raises(SpecError, match=rf"{field}.*: the key {key} is not text \(quote it\)"):
+        parse_spec(str(spec))
+
+
+def test_an_expected_key_in_quotes_loads(tmp_path: Path) -> None:
+    parse_spec(_spec_with_params(tmp_path, '{"1": x, "on": {"2": y}}'))
