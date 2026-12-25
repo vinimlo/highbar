@@ -90,7 +90,21 @@ def test_it_is_refused_wherever_a_call_is_matched(tmp_path: Path, call: str) -> 
 
 @pytest.mark.parametrize(
     "operand",
-    ['"10.00"', "'12:30'", '"no"', "42", "-3", "10.5", "0", "true", "null", "~", "", "09:30"],
+    [
+        '"10.00"',
+        "'12:30'",
+        '"no"',
+        "42",
+        "-3",
+        "10.5",
+        "0",
+        "true",
+        "True",
+        "null",
+        "~",
+        "",
+        "09:30",
+    ],
 )
 def test_a_value_that_reads_back_as_typed_loads(tmp_path: Path, operand: str) -> None:
     _load(tmp_path, f"{{name: send, params: {{x: {{contains: {operand}}}}}}}")
@@ -130,11 +144,57 @@ def test_a_field_of_the_request_named_like_a_matcher_loads(tmp_path: Path) -> No
         ("x-params: &p {text: {contains: 10.00}}\n", "{name: send, params: {<<: *p, a: 1}}"),
         ("x-call: &c {params: {text: {contains: 10.00}}}\n", "{<<: *c, name: send}"),
         ("x-call: &c {params: {text: {contains: 10.00}}}\n", "{<<: [{result: {}}, *c], name: s}"),
+        # The first source of a list wins, and the last of two `<<` keys.
+        (
+            "x-both: [&b {text: {contains: 10.00}}, &g {text: {contains: a}}]\n",
+            "{name: send, params: {<<: [*b, *g]}}",
+        ),
+        (
+            "x-both: [&b {text: {contains: 10.00}}, &g {text: {contains: a}}]\n",
+            "{name: send, params: {<<: *g, <<: *b}}",
+        ),
     ],
 )
 def test_a_value_brought_by_an_anchor_is_checked(tmp_path: Path, before: str, call: str) -> None:
     with pytest.raises(SpecError, match="line 2: YAML reads 10.00 as 10.0"):
         _load(tmp_path, call, before=before)
+
+
+@pytest.mark.parametrize("params", ["{<<: [*g, *b]}", "{<<: *b, <<: *g}"])
+def test_a_merged_value_another_one_replaces_is_not_checked(tmp_path: Path, params: str) -> None:
+    before = "x-both: [&b {text: {contains: 10.00}}, &g {text: {contains: a}}]\n"
+
+    spec = _load(tmp_path, f"{{name: send, params: {params}}}", before=before)
+
+    assert _call(spec).params == {"text": {"contains": "a"}}
+
+
+def test_a_turn_is_checked(tmp_path: Path) -> None:
+    path = tmp_path / "test.highbar.yaml"
+    call = "{name: send, params: {text: {contains: 10.00}}}"
+    path.write_text(
+        f"{AGENT}suites:\n  - name: s\n    tests:\n      - turns:\n"
+        '          - {trigger: hi, expect: {response: {contains: "ok"}}}\n'
+        f"          - {{trigger: bye, expect: {{function_calls: [{call}]}}}}\n"
+    )
+
+    with pytest.raises(SpecError, match="line 7: YAML reads 10.00 as 10.0"):
+        parse_spec(str(path))
+
+
+def test_an_argument_of_the_session_named_like_a_check_loads(tmp_path: Path) -> None:
+    path = tmp_path / "test.highbar.yaml"
+    args = (
+        "{function_calls: [{params: {x: {contains: 10.00}}}], expect: {response: {contains: 1.0}}}"
+    )
+    path.write_text(
+        'agent:\n  start: "python a.py"\n  endpoint: "http://127.0.0.1:1/chat"\n'
+        '  session: {setup: "true"}\n'
+        "suites:\n  - name: s\n    tests:\n      - trigger: hi\n"
+        f"        session: {{args: {args}}}\n        expect: {{function_calls: []}}\n"
+    )
+
+    parse_spec(str(path))
 
 
 def test_an_anchor_written_inside_the_suite_is_checked(tmp_path: Path) -> None:
@@ -200,3 +260,85 @@ def test_a_number_python_cannot_read_is_a_spec_error(tmp_path: Path) -> None:
 
     with pytest.raises(SpecError, match=rf"^{re.escape(str(path))}: invalid YAML: "):
         parse_spec(str(path))
+
+
+class TestANegativeThatCannotTell:
+    """What `not_contains` and `not_matches` were given, and could not find even if there."""
+
+    @pytest.mark.parametrize("operand", ["{at: 12:30}", "{at: {was: 12:30}}", "{at: [12:30]}"])
+    def test_a_rewritten_value_inside_an_object(self, tmp_path: Path, operand: str) -> None:
+        with pytest.raises(SpecError, match="YAML reads 12:30 as 750"):
+            _load(tmp_path, f"{{name: send, params: {{docs: {{not_contains: {operand}}}}}}}")
+
+    def test_a_misspelled_matcher_inside_an_object(self, tmp_path: Path) -> None:
+        with pytest.raises(SpecError, match="did you mean 'contains'"):
+            _load(tmp_path, "{name: send, params: {docs: {not_contains: {Contains: refund}}}}")
+
+    @pytest.mark.parametrize("matcher", ["not_contains", "not_icontains"])
+    def test_nothing_after_the_colon(self, tmp_path: Path, matcher: str) -> None:
+        with pytest.raises(SpecError, match=f"line {CALL_LINE}: '{matcher}' has an empty value"):
+            _load(tmp_path, f"{{name: send, params: {{tags: {{{matcher}: }}}}}}")
+
+    @pytest.mark.parametrize("operand", ["null", "~"])
+    def test_a_null_that_was_written_loads(self, tmp_path: Path, operand: str) -> None:
+        _load(tmp_path, f"{{name: send, params: {{tags: {{not_contains: {operand}}}}}}}")
+
+    @pytest.mark.parametrize(
+        "matcher", ["not_contains", "not_icontains", "not_matches", "not_imatches"]
+    )
+    @pytest.mark.parametrize("style", [">", "|", ">+"])
+    @pytest.mark.parametrize("where", ["params", "error", "response"])
+    def test_a_block_of_text_that_ends_in_a_line_break(
+        self, tmp_path: Path, matcher: str, style: str, where: str
+    ) -> None:
+        # `>` keeps the last line break, and "delete the account\n" is in no sentence.
+        with pytest.raises(SpecError, match=rf"line \d+: .*'{matcher}' ends in a line break"):
+            parse_spec(str(self._block(tmp_path, matcher, style, where)))
+
+    @pytest.mark.parametrize("where", ["params", "error", "response"])
+    def test_a_block_without_the_line_break_loads(self, tmp_path: Path, where: str) -> None:
+        parse_spec(str(self._block(tmp_path, "not_contains", ">-", where)))
+        parse_spec(str(self._block(tmp_path, "contains", ">", where)))
+
+    @staticmethod
+    def _block(tmp_path: Path, matcher: str, style: str, where: str) -> Path:
+        lines = [f"{matcher}: {style}", "  delete the account"]
+        if where != "response":
+            head = ["params:", "  text:"] if where == "params" else ["error:"]
+            pad = "    " if where == "params" else "  "
+            lines = [*head, *(pad + line for line in lines)]
+            lines = ["function_calls:", "  - name: send", *("    " + line for line in lines)]
+        else:
+            lines = ["response:", *("  " + line for line in lines)]
+        path = tmp_path / "test.highbar.yaml"
+        body = "".join(f"          {line}\n" for line in lines)
+        path.write_text(
+            f"{AGENT}suites:\n  - name: s\n    tests:\n      - trigger: hi\n        expect:\n{body}"
+        )
+        return path
+
+
+@pytest.mark.parametrize("typed", ["0.00001", "100000000000000000.0", ".inf"])
+def test_a_number_with_no_plain_writing_is_not_suggested(tmp_path: Path, typed: str) -> None:
+    # YAML reads `1e-05` as a text, so "write 1e-05 for the number" was no way out.
+    with pytest.raises(SpecError) as raised:
+        _load(tmp_path, f"{{name: send, params: {{x: {{contains: {typed}}}}}}}")
+
+    assert f'quote it ("{typed}") for the text' in str(raised.value)
+    assert "or write" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "field", ["correlate: {test: {{test.id}}}", "request: {body: {{message}}}"]
+)
+def test_a_placeholder_without_quotes_is_a_spec_error(tmp_path: Path, field: str) -> None:
+    # It is a mapping whose key is a mapping, which ended in Python's traceback.
+    agent = f'agent:\n  start: "python a.py"\n  endpoint: "http://127.0.0.1:1/chat"\n  {field}\n'
+
+    with pytest.raises(SpecError, match=r"line 4: .*placeholder.*quotes"):
+        _load(tmp_path, "{name: send}", agent=agent)
+
+
+def test_too_many_levels_are_not_called_an_anchor_alone(tmp_path: Path) -> None:
+    with pytest.raises(SpecError, match="too many levels"):
+        _load(tmp_path, "{name: send}", before="x-deep: " + "[" * 900 + "]" * 900 + "\n")

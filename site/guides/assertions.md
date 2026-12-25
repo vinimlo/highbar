@@ -55,7 +55,9 @@ A value that has no text form (an object, a list) never satisfies a negative mat
 
 Put prices, times, phone numbers and codes in quotes. YAML reads `10.00` as the number 10.0, `12:30` as 750, `0123` as 83 and `no` as false, so `text: {contains: 10.00}` would be green on "R$ 10.05". Where a text is looked for (`contains`, `icontains`, their `not_` forms and `contains_all`), a value YAML changes is refused when the spec loads, with its line and the two ways to write it: `"10.00"` for the text, `10.0` for the number. A date needs no quotes: `2026-12-25` is the text it looks like.
 
-In a list, `42` and `"42"` are different items, but one is no evidence that the other is absent: on `["42"]`, neither `contains: 42` nor `not_contains: 42` holds.
+A negative holds only when what it looks for is absent. In a list, `42` and `"42"` are different items, but one is no evidence that the other is absent: on `["42"]`, neither `contains: 42` nor `not_contains: 42` holds. The same goes for `10.0` and `"10.00"`, for `true` and `"true"`, and for an object with every field asked for: on `[{id: 1, title: "a"}]`, neither `contains: {id: 1}` nor `not_contains: {id: 1}` holds. To ask for an item with those fields, use `any: {id: 1}`.
+
+In a block of text, write `>-` or `|-`. A plain `>` keeps a line break at the end, and `not_contains` or `not_matches` would look for it too, so the spec is refused.
 
 A key inside `params`, `result` or `returns` is text, as in JSON. YAML reads `1`, `on` and `null` as something else, so write them in quotes (`"on": true`); without them the spec is refused.
 
