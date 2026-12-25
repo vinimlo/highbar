@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -18,6 +19,8 @@ from highbar.domain.models import (
     LlmCall,
     LlmExpect,
     ResponseExpect,
+    Retrieval,
+    RetrievalExpect,
     RunSummary,
     Spec,
     Status,
@@ -42,7 +45,7 @@ CALLS_CANCEL = Expect(function_calls=[FunctionCallExpect(name="cancel_order")])
 SAYS_OK = Expect(response=ResponseExpect(matcher={"contains": "ok"}))
 
 
-def _tool(fn: str, **context: str) -> Trace:
+def _tool(fn: str, **context: object) -> Trace:
     return Trace(fn=fn, args={}, result=None, started_at=1.0, ended_at=1.1, context=context)
 
 
@@ -56,6 +59,7 @@ def _run(
     *,
     managed: bool = True,
     correlate: dict[str, str] | None = None,
+    session: Any = None,
 ) -> tuple[list[tuple[str, object]], MagicMock, MagicMock]:
     adapter, reporter = MagicMock(), MagicMock()
     runner = Runner(
@@ -67,6 +71,7 @@ def _run(
         settle_time=0,
         managed=managed,
         correlate=correlate,
+        session=session,
     )
     spec = Spec(
         agent=AgentConfig(start="agent", endpoint="http://127.0.0.1:1/chat"),
@@ -240,75 +245,241 @@ class TestCorrelation:
         assert results[0][1].status is Status.PASSED
 
 
+class _Sessions:
+    """Hooks that open the sessions given, one per execution."""
+
+    def __init__(self, *values: dict[str, object]) -> None:
+        self._values = iter(values)
+
+    def setup(self, ctx: Any) -> dict[str, object]:
+        return next(self._values)
+
+    def teardown(self, ctx: Any, session: Any) -> None:
+        pass
+
+    def before_run(self) -> None:
+        pass
+
+    def after_run(self) -> None:
+        pass
+
+
+def _spent(tokens: int, **context: str) -> TurnRecord:
+    usage = Usage(input_tokens=tokens, cost=tokens / 100, currency="USD")
+    return TurnRecord(ts=1.0, context=context, usage=usage)
+
+
+def _asked(test_id: str) -> LlmCall:
+    return LlmCall(ts=1.0, context={"test": test_id}, model="m", roles=("system",))
+
+
+def _found(test_id: str) -> Retrieval:
+    return Retrieval(ts=1.0, context={"test": test_id}, tokens=5)
+
+
 class TestAKeyNoRecordHas:
     """agent.correlate names a key the agent does not write, misspelled or not, and the
     records have its value under another: `tset` for `test`. A forbidden call after the
-    reply landed in the window of the next test, and no test failed. The value still says
-    whose call it is.
+    reply landed in the window of the next test, and no test failed. A test id is
+    highbar's own, so the record is of the test it names, whatever the key.
     """
 
     TSET = {"tset": "{{test.id}}"}
     FORBIDS = Expect(forbid=("refund",))
+    UNDER_100 = Expect(budget=Budget(max_input_tokens=100))
 
     @staticmethod
-    def _late(*first: Trace, key: str = "test", call: str = "refund") -> FakeAgent:
-        """The first message is followed, after its reply, by a call tagged with its id."""
+    def _late(late: Callable[[str], Window], own: Callable[[str], Window] | None = None) -> Any:
+        """The first message is followed, after its reply, by ``late``; each writes ``own``."""
         sent: list[str] = []
 
         def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
             sent.append(test_id)
-            if len(sent) > 1:
-                return Window()
-            return Window(tools=list(first)), Window(tools=[_tool(call, **{key: test_id})])
+            now = own(test_id) if own is not None else Window()
+            return (now, late(test_id)) if len(sent) == 1 else now
 
         return FakeAgent(script)
+
+    @classmethod
+    def _refund(cls) -> FakeAgent:
+        return cls._late(lambda test_id: Window(tools=[_tool("refund", test=test_id)]))
 
     def _summary(self, agent: FakeAgent, *expects: Expect, **options: Any) -> RunSummary:
         options.setdefault("correlate", self.TSET)
         _, _, reporter = _run([Case(trigger="a", expect=e) for e in expects], agent, **options)
         return _summary(reporter)
 
-    @pytest.mark.parametrize("others", [1, 2])
-    def test_a_late_call_is_held_against_the_test_whose_value_it_has(self, others: int) -> None:
-        summary = self._summary(self._late(), self.FORBIDS, *[SAYS_OK] * others)
+    @pytest.mark.parametrize("others", [0, 1, 2])
+    def test_a_late_call_counts_for_the_test_whose_id_it_has(self, others: int) -> None:
+        summary = self._summary(self._refund(), self.FORBIDS, *[SAYS_OK] * others)
 
         first, *rest = summary.tests
-        assert first.status is Status.ERROR
-        (error,) = first.errors
-        assert "refund arrived after this test's window" in error
-        assert "'test' has the value 'tset' was to have" in error
+        assert first.status is Status.FAILED
+        assert "refund was recorded after the test's window closed" in first.errors[-1]
         assert [test.status for test in rest] == [Status.PASSED] * others
 
-    def test_after_the_last_test_too(self) -> None:
-        summary = self._summary(self._late(), self.FORBIDS)
+    @pytest.mark.parametrize(
+        ("late", "own", "expects"),
+        [
+            pytest.param(
+                lambda t: Window(tools=[_tool("refund", test=t)]),
+                lambda t: Window(tools=[_tool("lookup", test=t)]),
+                [FORBIDS, CALLS_LOOKUP],
+                id="a forbidden call",
+            ),
+            pytest.param(
+                lambda t: Window(tools=[_tool("lookup", test=t)]),
+                lambda t: Window(turns=[_turn(test=t)]),
+                [SAYS_OK, CALLS_LOOKUP],
+                id="the call the next test expects",
+            ),
+            pytest.param(
+                lambda t: Window(tools=[_tool("lookup", test=t)]),
+                lambda t: Window(tools=[_tool("lookup", test=t)]),
+                [SAYS_OK, CALLS_LOOKUP],
+                id="beside the next test's own",
+            ),
+            pytest.param(
+                lambda t: Window(tools=[_tool("refund", test=t)]),
+                lambda t: Window(turns=[_turn(test=t)]),
+                [SAYS_OK, FORBIDS],
+                id="a call the next test forbids",
+            ),
+            pytest.param(
+                lambda t: Window(turns=[_spent(80, test=t)]),
+                lambda t: Window(turns=[_spent(50, test=t)]),
+                [UNDER_100, UNDER_100],
+                id="usage over the first test's budget",
+            ),
+            pytest.param(
+                lambda t: Window(turns=[_spent(80, test=t)]),
+                lambda t: Window(turns=[_turn(test=t)]),
+                [SAYS_OK, UNDER_100],
+                id="usage, and none in the next test",
+            ),
+            pytest.param(
+                lambda t: Window(llms=[_asked(t)]),
+                lambda t: Window(llms=[_asked(t)]),
+                [Expect(llm=LlmExpect(max_calls=1))] * 2,
+                id="a model call too many",
+            ),
+            pytest.param(
+                lambda t: Window(retrievals=[_found(t)]),
+                lambda t: Window(turns=[_turn(test=t)]),
+                [SAYS_OK, Expect(retrieval=RetrievalExpect(max_tokens=10))],
+                id="a retrieval, and none in the next test",
+            ),
+        ],
+    )
+    def test_the_run_ends_as_with_the_right_key(
+        self,
+        late: Callable[[str], Window],
+        own: Callable[[str], Window],
+        expects: list[Expect],
+    ) -> None:
+        wrong, right = (
+            self._summary(self._late(late, own), *expects, correlate=correlate)
+            for correlate in (self.TSET, None)
+        )
 
-        assert summary.tests[0].status is Status.ERROR
+        assert [t.status for t in wrong.tests] == [t.status for t in right.tests]
+        assert [t.usages for t in wrong.tests] == [t.usages for t in right.tests]
+        assert wrong.untagged_cost == right.untagged_cost
 
-    def test_it_holds_when_the_spec_writes_the_default_key(self) -> None:
-        """An agent that writes the header under `test_id`."""
-        agent = self._late(key="test_id")
+    def test_one_late_call_costs_one_run(self) -> None:
+        agent = self._refund()
+        case = Case(trigger="a", expect=self.FORBIDS, runs=3, min_pass=2)
 
-        summary = self._summary(agent, self.FORBIDS, SAYS_OK, correlate={"test": "{{test.id}}"})
+        _, _, reporter = _run([case], agent, correlate=self.TSET)
 
-        assert summary.tests[0].status is Status.ERROR
+        assert _summary(reporter).tests[0].status is Status.PASSED
 
-    def test_a_late_call_that_changes_nothing_leaves_the_test(self) -> None:
-        summary = self._summary(self._late(call="log_event"), self.FORBIDS, SAYS_OK)
+    def test_with_nothing_of_its_own_the_next_test_does_not_pass_on_it(self) -> None:
+        lookup = self._late(lambda t: Window(tools=[_tool("lookup", test=t)]))
+        usage = self._late(lambda t: Window(turns=[_spent(80, test=t)]))
+
+        assert self._summary(lookup, SAYS_OK, CALLS_LOOKUP).tests[1].status is Status.FAILED
+        assert self._summary(usage, SAYS_OK, self.UNDER_100).tests[1].status is Status.ERROR
+
+    @pytest.mark.parametrize(
+        "context",
+        [
+            pytest.param({"tset": None}, id="the right key is null"),
+            pytest.param({"retry": "1"}, id="beside a constant"),
+        ],
+    )
+    def test_what_else_the_context_has_does_not_hide_it(self, context: dict[str, Any]) -> None:
+        agent = self._late(lambda t: Window(tools=[_tool("refund", **context, test=t)]))
+
+        assert self._summary(agent, self.FORBIDS, SAYS_OK).tests[0].status is Status.FAILED
+
+    @pytest.mark.parametrize("first", ["parent", "request"])
+    def test_a_context_that_names_two_tests_says_nothing(self, first: str) -> None:
+        """A call that names its parent is not the parent's, in any order of the keys."""
+        ids: list[str] = []
+
+        def script(message: str, test_id: str) -> Window:
+            ids.append(test_id)
+            named = {"parent": ids[0], "request": test_id}
+            keys = sorted(named, key=lambda key: key != first)
+            return Window(tools=[_tool("refund", **{key: named[key] for key in keys})])
+
+        refunds = Expect(function_calls=[FunctionCallExpect(name="refund")])
+        summary = self._summary(FakeAgent(script), refunds, refunds)
 
         assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
 
+    def test_a_record_of_another_test_by_its_other_key_is_not_this_ones(self) -> None:
+        """`test` says whose it is, and the id elsewhere does not outweigh it."""
+        ids: list[str] = []
+
+        def script(message: str, test_id: str) -> Window:
+            ids.append(test_id)
+            return Window(tools=[_tool("refund", test=test_id, account=ids[0])])
+
+        correlate = {"test": "{{test.id}}", "tset": "{{test.id}}"}
+        refunds = Expect(function_calls=[FunctionCallExpect(name="refund")])
+        summary = self._summary(FakeAgent(script), refunds, refunds, correlate=correlate)
+
+        assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
+
+    @pytest.mark.parametrize(
+        ("key", "ids", "found"),
+        [
+            pytest.param("converstion_id", (7, 8), True, id="misspelled, and a short id"),
+            pytest.param("thread_id", (f"{7:032x}", f"{8:032x}"), True, id="no other has the id"),
+            pytest.param("user_id", (7, 8), False, id="a short id under a key of its own"),
+            pytest.param("thread_id", (f"{7:032x}",) * 2, False, id="an id the tests share"),
+        ],
+    )
+    def test_a_conversations_id_says_whose_it_is_unless_it_may_be_anothers(
+        self, key: str, ids: tuple[object, object], found: bool
+    ) -> None:
+        """`user_id: 7` is not the conversation 7, and it landed where conversation 8 was."""
+        sessions = _Sessions(*({"id": value} for value in ids))
+        agent = self._late(lambda _: Window(tools=[_tool("refund", **{key: ids[0]})]))
+
+        _, _, reporter = _run(
+            [Case(trigger="a", expect=e) for e in (self.FORBIDS, SAYS_OK)],
+            agent,
+            correlate={"conversation_id": "{{session.id}}"},
+            session=sessions,
+        )
+
+        first = _summary(reporter).tests[0]
+        assert first.status is (Status.FAILED if found else Status.PASSED)
+
     def test_a_value_every_test_has_says_nothing(self) -> None:
-        """`{{run.id}}` and a constant are of no test, and `retry: 1` is not `tenant: 1`."""
-        agent = FakeAgent(lambda message, test_id: Window(tools=[_tool("refund", retry="1")]))
-        correlate = {"tenant": "1", "tset": "{{test.id}}"}
+        """`{{run.id}}` and a constant are of no test, however long."""
+        agent = FakeAgent(lambda message, test_id: Window(tools=[_tool("refund", at="r" * 32)]))
+        correlate = {"tenant": "r" * 32, "tset": "{{test.id}}"}
 
         summary = self._summary(agent, SAYS_OK, self.FORBIDS, SAYS_OK, correlate=correlate)
 
-        assert "retry" not in " ".join(summary.tests[1].errors)
-        assert summary.tests[1].status is Status.FAILED
+        assert [t.status for t in summary.tests] == [Status.PASSED, Status.FAILED, Status.PASSED]
 
     def test_the_warning_points_at_the_key(self) -> None:
-        """At the first test, when a constant is of one execution too: `retry` is not it."""
+        """At the first test too, when a constant is of one execution: `retry` is not it."""
         agent = FakeAgent(
             lambda message, test_id: Window(tools=[_tool("lookup", retry="1", test=test_id)])
         )
@@ -322,6 +493,18 @@ class TestAKeyNoRecordHas:
         (warning,) = _warnings(reporter)
         assert "'test' has the value 'tset' was to have" in warning
         assert "retry" not in warning
+
+    def test_so_does_the_one_on_a_late_call(self) -> None:
+        _, _, reporter = _run(
+            [Case(trigger="a", expect=e) for e in (self.FORBIDS, SAYS_OK)],
+            self._refund(),
+            correlate=self.TSET,
+        )
+
+        warning, late = _warnings(reporter)
+        assert "'test' has the value 'tset' was to have" in warning
+        assert "counts for the test it names" in warning
+        assert "refund was recorded after the test's window closed" in late
 
     def test_attach_mode_points_at_the_key(self) -> None:
         agent = FakeAgent(lambda message, test_id: Window(turns=[_turn(test=test_id, retry="1")]))
@@ -339,96 +522,29 @@ class TestAKeyNoRecordHas:
             # The middleware's turn has only `test`, and the calls the key of the spec.
             lambda message, test_id: Window(
                 tools=[_tool("lookup", conversation_id=test_id)] if message == "order" else [],
-                turns=[_turn(test=f"header-{test_id}")],
+                turns=[_turn(test=test_id)],
+            ),
+            # The same turn, written after the window of its test.
+            lambda message, test_id: (
+                Window(tools=[_tool("lookup", conversation_id=test_id)] * (message == "order")),
+                Window(turns=[_turn(test=test_id)]),
             ),
             # A job of the agent's own, inside a test's window.
             lambda message, test_id: Window(turns=[_turn(job="nightly")]),
-            # The bare decorator beside a record of the start.
+            # The bare decorator beside a record of the start, or the middleware's turn.
             lambda message, test_id: Window(tools=[_tool("lookup")], turns=[_turn(phase="up")]),
+            lambda message, test_id: Window(tools=[_tool("lookup")], turns=[_turn(test=test_id)]),
         ],
     )
     def test_the_right_key_is_no_error_on_a_test_that_calls_nothing(self, script: Script) -> None:
         cases = [Case(trigger="order", expect=SAYS_OK), Case(trigger="no", expect=self.FORBIDS)]
 
-        results, _, _ = _run(cases, FakeAgent(script), correlate={"conversation_id": "{{test.id}}"})
+        results, _, reporter = _run(
+            cases, FakeAgent(script), correlate={"conversation_id": "{{test.id}}"}
+        )
 
         assert [result.status for _, result in results] == [Status.PASSED, Status.PASSED]
-
-    @pytest.mark.parametrize(
-        ("expect", "call", "says"),
-        [
-            (CALLS_LOOKUP, "lookup", "passes with it and fails without it"),
-            (Expect(forbid=("refund",)), "refund", "fails with it and passes without it"),
-        ],
-    )
-    def test_the_call_of_another_test_decides_nothing(
-        self, expect: Expect, call: str, says: str
-    ) -> None:
-        """The first test's late call landed in the window of the second, which passed on it."""
-        summary = self._summary(self._late(call=call), SAYS_OK, expect)
-
-        first, second = summary.tests
-        assert (first.status, second.status) == (Status.PASSED, Status.ERROR)
-        (error,) = second.errors
-        assert f"{call} has another test's value in its context" in error
-        assert "'test' has the value 'tset' was to have" in error
-        assert says in error
-
-    def test_beside_the_tests_own_call_it_changes_nothing(self) -> None:
-        sent: list[str] = []
-
-        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
-            sent.append(test_id)
-            own = Window(tools=[_tool("lookup", test=test_id)])
-            return (Window(), own) if len(sent) == 1 else own
-
-        summary = self._summary(FakeAgent(script), SAYS_OK, CALLS_LOOKUP)
-
-        assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
-
-    def test_nor_does_the_model_call_of_another_test(self) -> None:
-        sent: list[str] = []
-
-        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
-            sent.append(test_id)
-            if len(sent) > 1:
-                return Window()
-            late = LlmCall(ts=2.0, context={"test": test_id}, model="m", roles=("system",))
-            return Window(), Window(llms=[late])
-
-        summary = self._summary(FakeAgent(script), SAYS_OK, Expect(llm=LlmExpect(max_calls=1)))
-
-        first, second = summary.tests
-        assert (first.status, second.status) == (Status.PASSED, Status.ERROR)
-        assert "another test's value in its context" in second.errors[0]
-
-    @pytest.mark.parametrize(
-        ("own", "status"),
-        [
-            pytest.param([], Status.ERROR, id="nothing of its own"),
-            pytest.param([50], Status.ERROR, id="over the limit with the other's only"),
-            pytest.param([5], Status.PASSED, id="within it either way"),
-        ],
-    )
-    def test_the_usage_of_another_test_is_not_this_ones(
-        self, own: list[int], status: Status
-    ) -> None:
-        """A budget with no usage of its own passed on the late usage of the test before."""
-        sent: list[str] = []
-
-        def spent(tokens: int, test_id: str) -> TurnRecord:
-            return TurnRecord(ts=1.0, context={"test": test_id}, usage=Usage(input_tokens=tokens))
-
-        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
-            sent.append(test_id)
-            if len(sent) > 1:
-                return Window(turns=[spent(tokens, test_id) for tokens in own])
-            return Window(), Window(turns=[spent(80, test_id)])
-
-        budget = Expect(budget=Budget(max_input_tokens=100))
-        summary = self._summary(FakeAgent(script), SAYS_OK, budget)
-
-        assert [test.status for test in summary.tests] == [Status.PASSED, status]
+        assert not any("was to have" in warning for warning in _warnings(reporter))
 
 
 class TestHello:

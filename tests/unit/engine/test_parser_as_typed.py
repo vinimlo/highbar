@@ -8,6 +8,7 @@ where a text is looked for, and a date, which JSON does not have, loads as its t
 from __future__ import annotations
 
 import re
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -305,16 +306,26 @@ class TestANegativeThatCannotTell:
         with pytest.raises(SpecError, match="line 9: .*'not_contains' ends in a line break"):
             parse_spec(str(path))
 
-    def test_a_block_inside_an_object(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "note: |\n                      paid\n",
+            "note:\n                      matches: |\n                        (?x) paid\n",
+        ],
+    )
+    @pytest.mark.parametrize("whole", [False, True])
+    def test_a_block_inside_an_object_loads(self, tmp_path: Path, field: str, whole: bool) -> None:
+        """A field is compared, not looked for: the line break may be what is meant."""
         path = tmp_path / "test.highbar.yaml"
+        operand = f"                    {field}"
+        if whole:
+            operand = "                    equals:\n" + textwrap.indent(operand, "  ")
         path.write_text(
             f"{AGENT}suites:\n  - name: s\n    tests:\n      - trigger: hi\n        expect:\n"
             "          function_calls:\n            - name: send\n              params:\n"
-            "                docs:\n                  not_contains:\n"
-            "                    note: |\n                      paid\n"
+            f"                docs:\n                  not_contains:\n{operand}"
         )
-        with pytest.raises(SpecError, match="line 12: .*'not_contains' ends in a line break"):
-            parse_spec(str(path))
+        parse_spec(str(path))
 
     def test_a_verbose_regex_may_end_in_one(self, tmp_path: Path) -> None:
         # `(?x)` ignores it, so the pattern finds what it says.

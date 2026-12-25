@@ -303,8 +303,6 @@ def _check_typed(loader: _StrictLoader, matcher: str, node: yaml.Node) -> None:
         for value in (*_entries(node).values(), *_items(node)):
             _check_typed(loader, matcher, value)
         return
-    if matcher in ONE_VALUE_NEGATIVES:
-        _check_line_break(matcher, node)
     if node.tag == "tag:yaml.org,2002:str":
         return
     value: Any = cast("Any", loader).construct_object(node)
