@@ -453,6 +453,10 @@ def _tag_hint(correlate: Mapping[Any, Any], otlp: bool = False) -> str:
 _OF_ONE_EXECUTION = re.compile(r"\{\{\s*(?:test\.id|session\.)")
 
 
+ANOTHERS_VALUE = "{names} has another test's value in its context ({meant})"
+ONE_KEY = "Name one key in both, agent.correlate and the records"
+
+
 @dataclass(frozen=True)
 class _KeyMeant:
     """A record has, under ``key``, the value agent.correlate looks for under ``name``."""
@@ -1906,10 +1910,15 @@ class TestRunner:
                         return _KeyMeant(owner, key, name)
         return None
 
-    def _suspect_by_value(self, untagged: list[Trace], current: _Execution | None) -> None:
-        """Hold each untagged call against the earlier execution its context has the value of.
+    def _of_another(
+        self, record: Trace | LlmCall | Retrieval, execution: _Execution
+    ) -> _KeyMeant | None:
+        """The other execution whose value this record has, under another key."""
+        meant = None if self._otlp else self._key_meant(record.context)
+        return meant if meant is not None and meant.execution is not execution else None
 
-        It still counts for the window it fell in: what fails there fails."""
+    def _suspect_by_value(self, untagged: list[Trace], current: _Execution | None) -> None:
+        """Hold each untagged call against the earlier execution its context has the value of."""
         for tool in untagged:
             meant = self._key_meant(tool.context)
             if meant is not None and meant.execution is not current:
@@ -3213,6 +3222,19 @@ class TestRunner:
             if log.records:
                 self._warn_once(NO_CONTEXT_USAGE_WARNING, execution.correlate)
             errors = self._check(traces, response, expect)
+            # One that has another test's value, under another key, is no evidence of this
+            # one: neither for it nor against it.
+            of_others = [(t, m) for t in traces if (m := self._of_another(t, execution))]
+            if of_others:
+                theirs = [tool for tool, _ in of_others]
+                foreign = ANOTHERS_VALUE.format(names=_names(theirs), meant=of_others[0][1])
+                log.unobserved = log.unobserved or f"{foreign}. {ONE_KEY}"
+                own = [t for t in traces if not any(t is tool for tool in theirs)]
+                if bool(errors) != bool(self._check(own, response, expect)):
+                    return unverified(
+                        f"{foreign}, and this test {'fails' if errors else 'passes'} with it and "
+                        f"{'passes' if errors else 'fails'} without it. {ONE_KEY}"
+                    )
         else:
             self._judge_late(classified.other.tools, current=execution)
             self._judge_late_usage(classified.other.turns, current=execution)
@@ -3307,6 +3329,21 @@ class TestRunner:
             errors = [*errors, *not_known]
 
         failures, unseen = _record_checks(expect, llms, retrievals)
+        if not (errors or failures or unseen or classified.correlated or self._parallel):
+            meant = next(
+                (m for r in (*llms, *retrievals) if (m := self._of_another(r, execution))), None
+            )
+            if meant is not None and any(
+                _record_checks(
+                    expect,
+                    [r for r in llms if not self._of_another(r, execution)],
+                    [r for r in retrievals if not self._of_another(r, execution)],
+                )
+            ):
+                foreign = ANOTHERS_VALUE.format(names="a model call or a retrieval", meant=meant)
+                return unverified(
+                    f"{foreign}, and this test passes with it and fails without it. {ONE_KEY}"
+                )
         errors = [*errors, *failures]
         if unseen:
             # No record of a type it checks: nothing was checked there, which only a
