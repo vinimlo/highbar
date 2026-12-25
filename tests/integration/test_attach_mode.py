@@ -82,9 +82,9 @@ suites:
         )
         return "agent.highbar.yaml"
 
-    def run(self, spec: str) -> subprocess.CompletedProcess[str]:
+    def run(self, spec: str, *options: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, "-m", "highbar.cli.main", "run", spec],
+            [sys.executable, "-m", "highbar.cli.main", "run", spec, *options],
             cwd=self.root,
             env={**os.environ, "COLUMNS": "200"},
             capture_output=True,
@@ -131,6 +131,35 @@ def test_attach_mode_with_nothing_listening_exits_2(attached: _Attached) -> None
     assert result.returncode == 2, result.stdout + result.stderr
     assert f"nothing answers at 127.0.0.1:{attached.port}" in result.stdout
     assert "Traceback" not in result.stdout + result.stderr
+
+
+@pytest.mark.timeout(40)
+@pytest.mark.parametrize(
+    ("running", "path", "why"),
+    [
+        (False, None, "nothing answers at"),
+        (False, "/health", "health check"),
+        (True, "/not-the-health-check", "health check"),
+    ],
+)
+def test_an_attached_agent_that_is_down_is_not_said_to_have_failed_to_start(
+    attached: _Attached, running: bool, path: str | None, why: str
+) -> None:
+    """highbar never starts this agent, so it cannot say that it could not."""
+    if running:
+        attached.start()
+    health = f'  health: "http://127.0.0.1:{attached.port}{path}"\n' if path else ""
+
+    result = attached.run(attached.spec(health), "--report", "json=report.json")
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    said = f"agent.highbar.yaml: the agent is not ready: {why}"
+    assert said in result.stdout
+    assert "could not start" not in result.stdout
+    stopped = json.loads((attached.root / "report.json").read_text(encoding="utf-8"))["stopped"]
+    assert said in stopped["message"]
+    # Readers of the report know this reason: only the sentence changes.
+    assert stopped["reason"] == "agent_start_failed"
 
 
 @pytest.mark.timeout(40)

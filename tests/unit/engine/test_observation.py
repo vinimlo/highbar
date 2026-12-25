@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -29,6 +32,7 @@ from highbar.domain.models import (
 from highbar.engine import observation
 from highbar.engine.observation import AgentNotObservedError, classify, same_value
 from highbar.engine.runner import TestRunner as Runner
+from highbar.sdk import Highbar
 from tests.unit.engine.fakes import FakeAgent
 
 GUARDRAIL = Expect(function_calls=[])
@@ -649,3 +653,67 @@ class TestPR14ReviewFindings:
 
         with pytest.raises(AgentNotObservedError, match="removed after the agent started"):
             _run([Case(trigger="a", expect=GUARDRAIL)], agent, managed=False)
+
+    @pytest.mark.parametrize(
+        "correlate",
+        [
+            {"conversation_id": "c1"},
+            {"conversation-id": "c1"},
+            {"conversation-id": "c1", "tenant": "acme"},
+            {"class": "vip"},
+            {'the "quoted" id': "c1"},
+        ],
+    )
+    def test_the_hinted_hb_turn_writes_every_key_of_agent_correlate(
+        self, tmp_path: Path, correlate: dict[str, str]
+    ) -> None:
+        """Run as the message gives it: `hb.turn(conversation-id=...)` is not even Python."""
+        result, _ = self._attached(
+            lambda message, test_id: Window(tools=[_tool("lookup")]), correlate, CALLS_LOOKUP
+        )
+        hint = re.search(r"hb\.turn\(.*\)(?= around the handling)", result.errors[0])
+        assert hint, result.errors[0]
+        traces = tmp_path / "traces.jsonl"
+
+        with eval(hint[0].replace("...", "'x'"), {"hb": Highbar(traces=str(traces))}):
+            pass
+
+        records = [json.loads(line) for line in traces.read_text("utf-8").splitlines()]
+        (turn,) = [record for record in records if record["type"] == "turn"]
+        assert turn["context"] == dict.fromkeys(correlate, "x")
+
+    @pytest.mark.parametrize("key", ["message", "self"])
+    def test_a_key_hb_turn_keeps_for_itself_is_not_hinted_as_context(self, key: str) -> None:
+        """`hb.turn(message=...)` writes the turn's message, and the test stays unobserved."""
+        result, _ = self._attached(
+            lambda message, test_id: Window(tools=[_tool("lookup")]),
+            {key: "x", "tenant": "acme"},
+            CALLS_LOOKUP,
+        )
+
+        assert "hb.turn(" not in result.errors[0]
+        assert f"hb.turn takes {key} as its own argument" in result.errors[0]
+        assert "correlate by another key" in result.errors[0]
+
+    @pytest.mark.parametrize("count", [1, 2])
+    def test_the_count_of_untagged_records_reads_right_for_one(self, count: int) -> None:
+        result, _ = self._attached(
+            lambda message, test_id: Window(tools=[_tool("lookup")] * count),
+            {"test": "x"},
+            CALLS_LOOKUP,
+        )
+
+        said = f"the trace records read while this test ran ({count}) carry no context"
+        assert said in result.errors[0]
+
+    @pytest.mark.parametrize("count", [1, 2])
+    def test_the_count_of_other_executions_records_reads_right_for_one(self, count: int) -> None:
+        agent = FakeAgent(
+            lambda message, test_id: Window(turns=[_turn(test="someone-else")] * count)
+        )
+
+        results, _, _ = _run([Case(trigger="a", expect=GUARDRAIL)], agent)
+
+        ((_, result),) = results
+        said = f"the records read while it ran ({count}) belong to other executions"
+        assert said in result.errors[0]  # type: ignore[attr-defined]

@@ -444,11 +444,8 @@ def _run_all(
     except AgentStartError as e:
         # The next specs are not run: an agent that cannot start is not a test result,
         # and a second agent on the same machine usually fails the same way.
-        console.print(
-            f"  [red]\u2717[/red] {escape(current)}: could not start the agent: {escape(str(e))}",
-            soft_wrap=True,
-        )
-        message = f"{current}: could not start the agent: {e}"
+        message = f"{current}: {e.headline}: {e}"
+        console.print(f"  [red]\u2717[/red] {escape(message)}", soft_wrap=True)
         return _stopped(report, "agent_start_failed", message, EXIT_UNRUNNABLE)
     except AgentNotObservedError as e:
         # Nothing could be checked: the agent is up but not instrumented (or not ours).

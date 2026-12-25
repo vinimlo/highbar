@@ -77,3 +77,12 @@ def test_hb11_a_failed_call_followed_by_another_is_a_fallback() -> None:
     assert check_llm(calls, LlmExpect(fallback=False)) == [
         "llm: a fallback happened (call 2 came after call 1 failed), expected none"
     ]
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_no_call_that_answered_says_how_many_failed(count: int) -> None:
+    calls = [_call(error="rate limited")] * count
+
+    assert check_llm(calls, LlmExpect(model={"equals": "gpt-4o-mini"})) == [
+        f"llm: no call answered: {count} of {count} failed"
+    ]

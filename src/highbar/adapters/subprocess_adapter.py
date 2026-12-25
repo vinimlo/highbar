@@ -39,6 +39,9 @@ _TAIL_BYTES = 64 * 1024
 class AgentStartError(RuntimeError):
     """The agent did not come up. The message ends with the tail of its log, if any."""
 
+    # What to say before the message, which gives the cause.
+    headline = "could not start the agent"
+
 
 @dataclass(frozen=True)
 class AgentExit:

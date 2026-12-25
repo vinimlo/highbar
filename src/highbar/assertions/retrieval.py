@@ -24,9 +24,9 @@ def check_retrieval(records: list[Retrieval], expect: RetrievalExpect) -> list[s
             failures.append(f"retrieval: {key!r} entered the prompt, and must not")
     for n, record in enumerate(records, 1):
         if expect.max_items is not None and len(record.items) > expect.max_items:
+            count = "1 item" if len(record.items) == 1 else f"{len(record.items)} items"
             failures.append(
-                f"retrieval: record {n} put {len(record.items)} items in the prompt, "
-                f"at most {expect.max_items}"
+                f"retrieval: record {n} put {count} in the prompt, at most {expect.max_items}"
             )
         if expect.max_tokens is not None:
             tokens = _tokens(record)

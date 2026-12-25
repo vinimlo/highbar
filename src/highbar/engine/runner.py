@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import difflib
+import inspect
+import json
+import keyword
 import math
 import threading
 import time
@@ -87,6 +90,7 @@ from highbar.engine.usage import (
     table_currency,
     turn_usage,
 )
+from highbar.sdk import Highbar
 
 # agent.llm_proxy (HB-30): the `source` of the records highbar's proxy writes.
 PROXY = "proxy"
@@ -174,6 +178,12 @@ OTLP_LOST_TRACE = (
 )
 # How a record keeps its tag across a thread, for the highbar SDK (the templates' {thread}).
 SDK_THREAD = "a thread the agent starts itself needs contextvars.copy_context() to keep the tag"
+# hb.turn's own arguments: a context key of the same name never reaches the record.
+_TURN_ARGUMENTS = frozenset(
+    name
+    for name, parameter in inspect.signature(Highbar.turn).parameters.items()
+    if parameter.kind is not parameter.VAR_KEYWORD
+)
 # An OTLP file declares no tools: the spec lists them, or absence proves nothing (#98).
 OTLP_NO_TOOLS_ERROR = (
     "cannot verify {what}: an OTLP trace file declares no tools, so a tool whose calls "
@@ -423,6 +433,19 @@ def _thread_hint(otlp: bool = False) -> str:
     return OTLP_THREAD if otlp else SDK_THREAD
 
 
+def _turn_call(keys: list[str]) -> str:
+    """``hb.turn(...)`` with ``keys`` as context, in Python that runs.
+
+    A key that is no argument name, like ``conversation-id``, goes in ``**{...}``.
+    """
+    named = [key for key in keys if key.isidentifier() and not keyword.iskeyword(key)]
+    fields = [f"{key}=..." for key in named]
+    if others := [key for key in keys if key not in named]:
+        items = ", ".join(f"{json.dumps(key, ensure_ascii=False)}: ..." for key in others)
+        fields.append(f"**{{{items}}}")
+    return f"hb.turn({', '.join(fields)})"
+
+
 def _tag_hint(correlate: Mapping[Any, Any], otlp: bool = False) -> str:
     """How records get the context that agent.correlate matches on (FR2)."""
     if otlp:
@@ -433,10 +456,15 @@ def _tag_hint(correlate: Mapping[Any, Any], otlp: bool = False) -> str:
             "hb.turn(test=<the X-Highbar-Test header>)"
         )
     keys = [str(key) for key in correlate]
-    fields = ", ".join(f"{key}=..." for key in keys)
+    lead = f"give their context {', '.join(keys)} (agent.correlate): "
+    if taken := [key for key in keys if key in _TURN_ARGUMENTS]:
+        return (
+            f"{lead}hb.turn takes {' and '.join(taken)} as its own argument, not as context, so "
+            "correlate by another key, or write a `context` field from another writer"
+        )
     return (
-        f"give their context {', '.join(keys)} (agent.correlate): hb.turn({fields}) around "
-        "the handling of each message, or a `context` field from another writer"
+        f"{lead}{_turn_call(keys)} around the handling of each message, or a `context` field "
+        "from another writer"
     )
 
 
@@ -1971,8 +1999,8 @@ class TestRunner:
         keys = sorted({key for record in records for key in record.context})
         return (
             f"not observed: no trace record in {self._collector.path} matches this test "
-            f"({describe(correlate)}); the {len(records)} read while it ran belong to other "
-            f"executions (context keys: {', '.join(keys)}). The context the agent writes "
+            f"({describe(correlate)}); the records read while it ran ({len(records)}) belong "
+            f"to other executions (context keys: {', '.join(keys)}). The context the agent writes "
             "must carry the keys of agent.correlate; the default, 'test', comes from the "
             "X-Highbar-Test header, which highbar.asgi.Middleware and "
             "hb.turn(test=<that header>) write. Run with --keep-traces to inspect the file"
@@ -1996,7 +2024,7 @@ class TestRunner:
             )
         if records:
             return (
-                f"not observed: the {len(records)} trace records read while this test ran "
+                f"not observed: the trace records read while this test ran ({len(records)}) "
                 "carry no context, so they cannot be told from other traffic on this agent; "
                 f"{_tag_hint(correlate, self._otlp)}"
             )

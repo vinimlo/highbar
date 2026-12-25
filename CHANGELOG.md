@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An agent highbar did not start and that does not answer is no longer said to have failed to start: `the agent is not ready: health check ... failed`, in place of `could not start the agent: ...`. The exit code (2) and the report's `stopped.reason` (`agent_start_failed`) are the same.
+- The `hb.turn(...)` a "not observed" message suggests can be pasted as it is. A key of `agent.correlate` that is no argument name, like `conversation-id`, is written `hb.turn(**{"conversation-id": ...})`. For a key `hb.turn` keeps for itself, `message`, the message says to correlate by another key: `hb.turn(message=...)` writes the turn's message, never its context.
+- Messages with a count read right when it is one: `the trace records read while this test ran (1) carry no context`, `no call answered: 1 of 1 failed`, `put 1 item in the prompt`.
+
 ## 0.3.0
 
 Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.
