@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import math
+import re
 import threading
 import time
 import uuid
@@ -447,22 +448,21 @@ def _tag_hint(correlate: Mapping[Any, Any], otlp: bool = False) -> str:
     )
 
 
-def _context_keys(window: Window) -> dict[str, list[Any]]:
-    """The keys the records of a window have in their context, with the values of each."""
-    keys: dict[str, list[Any]] = {}
-    for record in (*window.tools, *window.turns, *window.llms, *window.retrievals):
-        for key, value in record.context.items():
-            keys.setdefault(key, []).append(value)
-    return dict(sorted(keys.items()))
+# What a value that names one execution comes from: a constant, an argument of the spec or
+# `{{run.*}}` is the same in all of them.
+_OF_ONE_EXECUTION = re.compile(r"\{\{\s*(?:test\.id|session\.)")
 
 
-def _key_meant(keys: Mapping[str, list[Any]], correlate: Mapping[str, Any]) -> str:
-    """The key that has the value agent.correlate looks for under another name, if any."""
-    for name, expected in correlate.items():
-        for key, values in keys.items():
-            if any(same_value(value, expected) for value in values):
-                return f"; '{key}' has the value '{name}' was to have"
-    return ""
+@dataclass(frozen=True)
+class _KeyMeant:
+    """A record has, under ``key``, the value agent.correlate looks for under ``name``."""
+
+    execution: _Execution
+    key: str
+    name: str
+
+    def __str__(self) -> str:
+        return f"'{self.key}' has the value '{self.name}' was to have"
 
 
 def _any_record(*windows: Window) -> bool:
@@ -789,6 +789,8 @@ class TestRunner:
         # agent.traces.tools a check passed on the absence of (HB-54), in order.
         self._on_the_list: dict[str, None] = {}
         self._executions: list[_Execution] = []
+        # The executions that look for each value of agent.correlate.
+        self._by_value: dict[str, list[_Execution]] = {}
         self._findings: list[_Finding] = []
         self._gates: dict[int, _Gate] = {}
         self._reported: dict[int, _Reported] = {}
@@ -883,6 +885,7 @@ class TestRunner:
         self._on_the_list = {}
         self._trace_tools, self._issued = spec.agent.trace_tools, set()
         self._executions, self._findings, self._test_index = [], [], 0
+        self._by_value = {}
         self._planned = sum(len(suite.tests) for suite in spec.suites)
         self._gates, self._reported, self._warnings = {}, {}, []
         self._ceiling, self._interrupting, self._crash = None, False, None
@@ -1563,6 +1566,8 @@ class TestRunner:
         self._absorb(window)
         untagged = self._untagged(window.tools, last)
         self._judge_late([t for t in window.tools if t not in untagged], current=None)
+        if not self._otlp:
+            self._suspect_by_value(untagged, current=None)
         self._suspect(last, untagged)
         stray = [
             turn
@@ -1879,13 +1884,60 @@ class TestRunner:
         whole = check_budget(execution.budget, usages, "execution")
         return BudgetCheck([*turn.exceeded, *whole.exceeded], [*turn.unverified, *whole.unverified])
 
-    def _suspect(self, execution: _Execution | None, untagged: list[Trace]) -> None:
+    def _index(self, execution: _Execution) -> None:
+        """Keep the values of agent.correlate that name this execution alone."""
+        for name, value in execution.correlate.items():
+            if _OF_ONE_EXECUTION.search(str(self._correlate[name])):
+                owners = self._by_value.setdefault(str(value), [])
+                if not any(owner is execution for owner in owners):
+                    owners.append(execution)
+
+    def _key_meant(self, context: Mapping[str, Any]) -> _KeyMeant | None:
+        """Whose record it is, when its context has the value of one execution under a key
+        agent.correlate does not name: the key is misspelled, there or in the agent."""
+        for key, value in context.items():
+            if key in self._correlate or isinstance(value, bool):
+                continue
+            owners = self._by_value.get(str(value), [])
+            if len(owners) == 1:
+                (owner,) = owners
+                for name, expected in owner.correlate.items():
+                    if name not in context and str(expected) == str(value):
+                        return _KeyMeant(owner, key, name)
+        return None
+
+    def _suspect_by_value(self, untagged: list[Trace], current: _Execution | None) -> None:
+        """Hold each untagged call against the earlier execution its context has the value of.
+
+        It still counts for the window it fell in: what fails there fails."""
+        for tool in untagged:
+            meant = self._key_meant(tool.context)
+            if meant is not None and meant.execution is not current:
+                self._suspect(meant.execution, [tool], meant)
+
+    def _suspect(
+        self,
+        execution: _Execution | None,
+        untagged: list[Trace],
+        meant: _KeyMeant | None = None,
+    ) -> None:
         """An untagged call may be the late call of ``execution``: if it would fail it,
-        that test is unverified."""
+        that test is unverified. ``meant``: its context says so, under another key."""
         if not untagged or execution is None or not execution.passed or execution.expect is None:
             return
         errors = self._check([*execution.tools, *untagged], execution.response, execution.expect)
-        if errors:
+        if errors and meant is not None:
+            execution.passed = False
+            self._findings.append(
+                _Finding(
+                    execution,
+                    Status.ERROR,
+                    f"{_names(untagged)} arrived after this test's window, and would fail it "
+                    f"({'; '.join(errors)}). In its context, {meant}: name one key in both, "
+                    "agent.correlate and the records",
+                )
+            )
+        elif errors:
             execution.passed = False
             self._findings.append(
                 _Finding(
@@ -2020,12 +2072,13 @@ class TestRunner:
         records = [*window.tools, *window.turns]
         if self._otlp:
             return self._not_observed_otlp(len(records), correlate)
-        keys = _context_keys(window)
+        keys = sorted({key for record in records for key in record.context})
         if keys:
+            meant = next((m for r in records if (m := self._key_meant(r.context))), None)
             return (
                 f"not observed: no trace record in {self._collector.path} carries the keys "
                 f"of agent.correlate ({describe(correlate)}); the ones read while this test "
-                f"ran have context keys: {', '.join(keys)}{_key_meant(keys, correlate)}"
+                f"ran have context keys: {', '.join(keys)}" + (f"; {meant}" if meant else "")
             )
         if records:
             return (
@@ -2252,14 +2305,20 @@ class TestRunner:
         )
         self._warn(UNDECLARED_WARNING.format(names=names))
 
-    def _warn_once(self, template: str, correlate: Mapping[Any, Any]) -> None:
+    def _warn_once(
+        self, template: str, correlate: Mapping[Any, Any], calls: Sequence[Trace] = ()
+    ) -> None:
         if template in self._warned:
             return
         self._warned.add(template)
+        hint = _tag_hint(correlate, self._otlp)
+        meant = next((m for call in calls if (m := self._key_meant(call.context))), None)
+        if meant is not None and not self._otlp:
+            hint = f"{meant}: name one key in both, agent.correlate and the records"
         self._warn(
             template.format(
                 untagged=_untagged(correlate, self._otlp),
-                hint=_tag_hint(correlate, self._otlp),
+                hint=hint,
                 thread=_thread_hint(self._otlp),
             )
         )
@@ -2988,6 +3047,7 @@ class TestRunner:
             )
         except PlaceholderError as e:
             return unverified(f"agent.correlate: {e}")
+        self._index(execution)
         if self._otlp:
             # Before the send: from here on, a span of this trace is this execution's.
             self._issued.add(str(execution.correlate.get("test")))
@@ -3119,18 +3179,14 @@ class TestRunner:
         # What other reads shared with this one: only what has none of its keys either.
         shared = classify(shared or Window(), execution.correlate).unattributed
         untagged = classified.unattributed.tools
-        # The spec names a key and the records carry only others: one of the two is wrong,
-        # and the window says nothing of whose they are. With no context at all, as from the
-        # bare decorator, it is all there is to go by, and so it is with the default key.
-        other_keys = not _is_default(execution.correlate) and any(
-            value is not None for values in _context_keys(window).values() for value in values
-        )
+        if not (self._otlp or self._parallel):
+            self._suspect_by_value(untagged, current=execution)
         # With --jobs, a call shared by another read was warned about by that read.
         if untagged and (classified.correlated or self._parallel):
             self._warn_once(UNATTRIBUTED_WARNING, execution.correlate)
-        elif untagged and not (observes and (other_keys or not self._managed)):
+        elif untagged and (self._managed or not observes):
             # An attached test that checks tool calls errors instead, and says why (FR2).
-            self._warn_once(NO_CONTEXT_WARNING, execution.correlate)
+            self._warn_once(NO_CONTEXT_WARNING, execution.correlate, untagged)
 
         # With --jobs, nothing counts on faith: several tests are in flight (HB-8).
         if not classified.correlated and not self._parallel:
@@ -3138,8 +3194,8 @@ class TestRunner:
             if not log.proxy:
                 # With the proxy's records, the agent's usage here is shown, not added.
                 self._suspect_window(previous, stray, execution.correlate)
-            if observes and (other_keys or not self._managed):
-                # Attach mode too: the agent may serve other traffic, and there is no
+            if observes and not self._managed:
+                # Attach mode: the agent may serve other traffic, and there is no
                 # `hello` from a fresh file to rely on.
                 return unverified(self._not_observed_attached(window, execution.correlate))
             # Nothing in the window is tagged: it is all there is to go by. An attached

@@ -108,19 +108,62 @@ def _same_but_for_type(a: Any, b: Any) -> bool:
         return False
 
 
-def _may_be(operand: Any, item: Any) -> bool:
+def _may_be(operand: Any, item: Any, *, ignore_case: bool) -> bool:
     """The item is not the operand, and no evidence that the operand is absent either.
 
     It says the same in another type, or it is an object with every field asked for:
     `{id: 1}` against `{id: 1, title: "x"}`.
     """
     if as_dict(operand):
-        return value_match(operand, item)
+        return _not_ruled_out(operand, item, ignore_case=ignore_case)
     return _same_but_for_type(operand, item)
+
+
+def _not_ruled_out(expected: Any, actual: Any, *, ignore_case: bool) -> bool:
+    """`value_match`, where a field that cannot be told counts as one that may match."""
+    if _is_matcher(expected):
+        return all(_may_hold(key, operand, actual) for key, operand in expected.items())
+    fields, actual_fields = as_dict(expected), as_dict(actual)
+    if fields is not None:
+        return actual_fields is not None and all(
+            key in actual_fields
+            and _not_ruled_out(value, actual_fields[key], ignore_case=ignore_case)
+            for key, value in fields.items()
+        )
+    if ignore_case and isinstance(expected, str) and isinstance(actual, str):
+        return expected.casefold() == actual.casefold()
+    return same_value(expected, actual) or _same_but_for_type(expected, actual)
+
+
+def _may_hold(key: str, operand: Any, actual: Any) -> bool:
+    """Whether a matcher holds, or fails only because the value is of another type."""
+    if _CONDITIONS[key](actual, operand):
+        return True
+    if key in NEGATIVE_KEYS:
+        # Neither it nor its positive holds: the value has no text to look at.
+        return not _CONDITIONS[key.removeprefix("not_")](actual, operand)
+    if key in NUMBER_KEYS and isinstance(actual, str):
+        try:
+            return _CONDITIONS[key](float(actual), operand)
+        except ValueError:
+            return False
+    if key in ("equals", "in"):
+        options: list[Any] = operand if key == "in" else [operand]
+        return any(_same_but_for_type(option, actual) for option in options)
+    return False
+
+
+def _whole(operand: Any) -> dict[Any, Any] | None:
+    """The operand as `{equals: value}`: that value as one item, compared whole."""
+    mapping = as_dict(operand)
+    return mapping if mapping is not None and set(mapping) == {"equals"} else None
 
 
 def _contains(actual: Any, operand: Any, *, ignore_case: bool) -> bool | None:
     """Substring for scalars, membership for lists. None when it cannot be evaluated."""
+    whole = _whole(operand)
+    if whole is not None:
+        operand = whole["equals"]
     if isinstance(actual, (list, tuple)):
         items: list[Any] = list(cast("list[Any] | tuple[Any, ...]", actual))
         if ignore_case and isinstance(operand, str):
@@ -128,7 +171,9 @@ def _contains(actual: Any, operand: Any, *, ignore_case: bool) -> bool | None:
             found = any(isinstance(item, str) and item.casefold() == folded for item in items)
         else:
             found = any(same_value(operand, item) for item in items)
-        return None if not found and any(_may_be(operand, item) for item in items) else found
+        if found or (whole is not None and as_dict(operand) is not None):
+            return found
+        return None if any(_may_be(operand, i, ignore_case=ignore_case) for i in items) else False
 
     text = _as_text(actual)
     if text is None or isinstance(operand, bool) or not isinstance(operand, (str, int, float)):
@@ -137,7 +182,7 @@ def _contains(actual: Any, operand: Any, *, ignore_case: bool) -> bool | None:
         return None
     needle = str(operand)
     found = needle.casefold() in text.casefold() if ignore_case else needle in text
-    return None if not found and _may_be(operand, actual) else found
+    return None if not found and _same_but_for_type(operand, actual) else found
 
 
 def _positive(ignore_case: bool) -> Callable[[Any, Any], bool]:
@@ -462,13 +507,14 @@ def validate_expected(expected: Any, where: str) -> None:
 
     for key in ONE_VALUE_NEGATIVES:
         operand = mapping.get(key)
-        if as_list(operand) is not None or _is_matcher(operand):
+        if as_list(operand) is not None or (_is_matcher(operand) and _whole(operand) is None):
             # Written to say "none of these", and green on a list that has one of them:
             # the operand is compared whole with each item.
             msg = (
                 f"{where}: '{key}' looks for one value as written, so {operand!r} would "
                 "hardly ever fail; for none of several texts use not_matches: 'a|b' "
-                "(inside 'all' for the items of a list)"
+                "(inside 'all' for the items of a list), and for this value as one item "
+                "{equals: ...}"
             )
             raise ValueError(msg)
         # Matched against each item, so a matcher in it is one, and so is a misspelled one.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,7 +14,6 @@ from highbar.domain.models import (
     AgentConfig,
     Expect,
     FunctionCallExpect,
-    LlmCall,
     ResponseExpect,
     RunSummary,
     Spec,
@@ -30,7 +30,7 @@ from highbar.domain.models import (
 from highbar.engine import observation
 from highbar.engine.observation import AgentNotObservedError, classify, same_value
 from highbar.engine.runner import TestRunner as Runner
-from tests.unit.engine.fakes import FakeAgent
+from tests.unit.engine.fakes import FakeAgent, Script
 
 GUARDRAIL = Expect(function_calls=[])
 CALLS_LOOKUP = Expect(function_calls=[FunctionCallExpect(name="lookup")])
@@ -237,94 +237,118 @@ class TestCorrelation:
 
 
 class TestAKeyNoRecordHas:
-    """agent.correlate names a key, and the records carry others: a misspelled key, or one
-    the agent does not write. They counted for the test whose window they fell in, with a
-    warning, so a forbidden call after the reply landed in the next test and no test failed.
+    """agent.correlate names a key the agent does not write, misspelled or not, and the
+    records have its value under another: `tset` for `test`. A forbidden call after the
+    reply landed in the window of the next test, and no test failed. The value still says
+    whose call it is.
     """
 
     TSET = {"tset": "{{test.id}}"}
+    FORBIDS = Expect(forbid=("refund",))
 
     @staticmethod
-    def _tagged(message: str, test_id: str) -> Window:
-        return Window(tools=[_tool("lookup", test=test_id)], turns=[_turn(test=test_id)])
+    def _late(*first: Trace, key: str = "test", call: str = "refund") -> FakeAgent:
+        """The first message is followed, after its reply, by a call tagged with its id."""
+        sent: list[str] = []
 
-    @pytest.mark.parametrize("expect", [CALLS_LOOKUP, Expect(forbid=("refund",))])
-    def test_a_test_that_reads_calls_is_not_observed(self, expect: Expect) -> None:
-        results, _, reporter = _run(
-            [Case(trigger="a", expect=expect)], FakeAgent(self._tagged), correlate=self.TSET
-        )
+        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
+            sent.append(test_id)
+            if len(sent) > 1:
+                return Window()
+            return Window(tools=list(first)), Window(tools=[_tool(call, **{key: test_id})])
 
-        ((_, result),) = results
-        assert result.status is Status.ERROR
-        (error,) = result.errors
-        assert "not observed: no trace record" in error
-        assert "carries the keys of agent.correlate (tset=" in error
-        assert "have context keys: test; 'test' has the value 'tset' was to have" in error
-        reporter.on_warning.assert_not_called()
+        return FakeAgent(script)
 
-    def test_a_key_with_another_value_is_not_pointed_at(self) -> None:
-        agent = FakeAgent(lambda message, test_id: Window(turns=[_turn(user="u1")]))
+    def _summary(self, agent: FakeAgent, *expects: Expect, **options: Any) -> RunSummary:
+        options.setdefault("correlate", self.TSET)
+        _, _, reporter = _run([Case(trigger="a", expect=e) for e in expects], agent, **options)
+        return _summary(reporter)
 
-        results, _, _ = _run([Case(trigger="a", expect=GUARDRAIL)], agent, correlate=self.TSET)
+    @pytest.mark.parametrize("others", [1, 2])
+    def test_a_late_call_is_held_against_the_test_whose_value_it_has(self, others: int) -> None:
+        summary = self._summary(self._late(), self.FORBIDS, *[SAYS_OK] * others)
 
-        assert results[0][1].errors[0].endswith("have context keys: user")
+        first, *rest = summary.tests
+        assert first.status is Status.ERROR
+        (error,) = first.errors
+        assert "refund arrived after this test's window" in error
+        assert "'test' has the value 'tset' was to have" in error
+        assert [test.status for test in rest] == [Status.PASSED] * others
 
-    def test_the_records_of_a_model_call_say_it_too(self) -> None:
+    def test_after_the_last_test_too(self) -> None:
+        summary = self._summary(self._late(), self.FORBIDS)
+
+        assert summary.tests[0].status is Status.ERROR
+
+    def test_it_holds_when_the_spec_writes_the_default_key(self) -> None:
+        """An agent that writes the header under `test_id`."""
+        agent = self._late(key="test_id")
+
+        summary = self._summary(agent, self.FORBIDS, SAYS_OK, correlate={"test": "{{test.id}}"})
+
+        assert summary.tests[0].status is Status.ERROR
+
+    def test_a_late_call_that_changes_nothing_leaves_the_test(self) -> None:
+        summary = self._summary(self._late(call="log_event"), self.FORBIDS, SAYS_OK)
+
+        assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
+
+    def test_a_value_every_test_has_says_nothing(self) -> None:
+        """`{{run.id}}` and a constant are of no test, and `retry: 1` is not `tenant: 1`."""
+        agent = FakeAgent(lambda message, test_id: Window(tools=[_tool("refund", retry="1")]))
+        correlate = {"tenant": "1", "tset": "{{test.id}}"}
+
+        summary = self._summary(agent, SAYS_OK, self.FORBIDS, SAYS_OK, correlate=correlate)
+
+        assert "retry" not in " ".join(summary.tests[1].errors)
+        assert summary.tests[1].status is Status.FAILED
+
+    def test_the_warning_points_at_the_key(self) -> None:
+        """At the first test, when a constant is of one execution too: `retry` is not it."""
         agent = FakeAgent(
-            lambda message, test_id: Window(
-                tools=[_tool("lookup")], llms=[LlmCall(ts=1.0, context={"test": test_id})]
-            )
+            lambda message, test_id: Window(tools=[_tool("lookup", retry="1", test=test_id)])
         )
-
-        results, _, _ = _run([Case(trigger="a", expect=CALLS_LOOKUP)], agent, correlate=self.TSET)
-
-        assert results[0][1].status is Status.ERROR
-        assert "context keys: test" in results[0][1].errors[0]
-
-    def test_a_test_of_the_reply_alone_still_passes(self) -> None:
-        results, _, _ = _run(
-            [Case(trigger="a", expect=SAYS_OK)], FakeAgent(self._tagged), correlate=self.TSET
-        )
-
-        assert results[0][1].status is Status.PASSED
-
-    def test_records_with_no_context_still_count_for_the_window(self) -> None:
-        """The bare decorator, without the middleware: the window is all there is (D4)."""
-        agent = FakeAgent(lambda message, test_id: Window(tools=[_tool("lookup")]))
+        correlate = {"tenant": "1", "tset": "{{test.id}}"}
 
         results, _, reporter = _run(
-            [Case(trigger="a", expect=CALLS_LOOKUP)], agent, correlate=self.TSET
+            [Case(trigger="a", expect=CALLS_LOOKUP)], agent, correlate=correlate
         )
 
         assert results[0][1].status is Status.PASSED
-        assert "none of agent.correlate's keys (tset)" in reporter.on_warning.call_args[0][0]
+        (warning,) = _warnings(reporter)
+        assert "'test' has the value 'tset' was to have" in warning
+        assert "retry" not in warning
 
-    def test_a_key_whose_value_is_null_is_no_context(self) -> None:
-        """As in every other rule: null counts as absent."""
-        agent = FakeAgent(lambda message, test_id: Window(tools=[_tool("lookup", tset=None)]))
+    def test_attach_mode_points_at_the_key(self) -> None:
+        agent = FakeAgent(lambda message, test_id: Window(turns=[_turn(test=test_id, retry="1")]))
+        correlate = {"tenant": "1", "tset": "{{test.id}}"}
 
-        results, _, _ = _run([Case(trigger="a", expect=CALLS_LOOKUP)], agent, correlate=self.TSET)
-
-        assert results[0][1].status is Status.PASSED
-
-    def test_the_default_key_still_takes_an_agent_that_tags_something_else(self) -> None:
-        """No key was named in the spec: hb.record(..., user="u1") without the middleware."""
-        agent = FakeAgent(lambda message, test_id: Window(tools=[_tool("lookup", user="u1")]))
-
-        results, _, reporter = _run([Case(trigger="a", expect=CALLS_LOOKUP)], agent)
-
-        assert results[0][1].status is Status.PASSED
-        reporter.on_warning.assert_called_once()
-
-    def test_attach_mode_points_at_the_key_too(self) -> None:
         results, _, _ = _run(
-            [Case(trigger="a", expect=GUARDRAIL)],
-            FakeAgent(self._tagged),
-            managed=False,
-            correlate=self.TSET,
+            [Case(trigger="a", expect=GUARDRAIL)], agent, managed=False, correlate=correlate
         )
 
-        assert "'test' has the value 'tset' was to have" in results[0][1].errors[0]
+        assert "; 'test' has the value 'tset' was to have" in results[0][1].errors[0]
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            # The middleware's turn has only `test`, and the calls the key of the spec.
+            lambda message, test_id: Window(
+                tools=[_tool("lookup", conversation_id=test_id)] if message == "order" else [],
+                turns=[_turn(test=f"header-{test_id}")],
+            ),
+            # A job of the agent's own, inside a test's window.
+            lambda message, test_id: Window(turns=[_turn(job="nightly")]),
+            # The bare decorator beside a record of the start.
+            lambda message, test_id: Window(tools=[_tool("lookup")], turns=[_turn(phase="up")]),
+        ],
+    )
+    def test_the_right_key_is_no_error_on_a_test_that_calls_nothing(self, script: Script) -> None:
+        cases = [Case(trigger="order", expect=SAYS_OK), Case(trigger="no", expect=self.FORBIDS)]
+
+        results, _, _ = _run(cases, FakeAgent(script), correlate={"conversation_id": "{{test.id}}"})
+
+        assert [result.status for _, result in results] == [Status.PASSED, Status.PASSED]
 
 
 class TestHello:

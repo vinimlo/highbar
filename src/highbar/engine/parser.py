@@ -242,15 +242,27 @@ def _check_line_breaks(matchers: dict[str, yaml.Node]) -> None:
     `not_contains: >` keeps the last one, and "delete the account\\n" is in no sentence.
     """
     for name in NEGATIVE_KEYS:
-        node = matchers.get(name)
-        if not isinstance(node, yaml.ScalarNode) or node.style not in (">", "|"):
-            continue
-        if node.value.endswith("\n"):
-            raise SpecError(
-                f"line {node.start_mark.line + 1}: the text of '{name}' ends in a line break, "
-                f"which '{node.style}' keeps, so it would hardly ever be found; "
-                f"write '{node.style}-'"
-            )
+        _check_line_break(name, matchers.get(name))
+
+
+def _check_line_break(name: str, node: yaml.Node | None) -> None:
+    if not isinstance(node, yaml.ScalarNode) or node.style not in (">", "|"):
+        return
+    if not node.value.endswith("\n") or (name in REGEX_KEYS and _is_verbose(node.value)):
+        return
+    raise SpecError(
+        f"line {node.start_mark.line + 1}: the text of '{name}' ends in a line break, "
+        f"which '{node.style}' keeps, so it would hardly ever be found; write '{node.style}-'"
+    )
+
+
+def _is_verbose(pattern: str) -> bool:
+    """`(?x)`: the regex ignores its line breaks. A pattern that does not compile is refused
+    later, with the reason."""
+    try:
+        return bool(re.compile(pattern).flags & re.VERBOSE)
+    except re.error:
+        return True
 
 
 def _check_matchers(loader: _StrictLoader, node: yaml.Node | None, checked: set[int]) -> None:
@@ -291,6 +303,8 @@ def _check_typed(loader: _StrictLoader, matcher: str, node: yaml.Node) -> None:
         for value in (*_entries(node).values(), *_items(node)):
             _check_typed(loader, matcher, value)
         return
+    if matcher in ONE_VALUE_NEGATIVES:
+        _check_line_break(matcher, node)
     if node.tag == "tag:yaml.org,2002:str":
         return
     value: Any = cast("Any", loader).construct_object(node)
