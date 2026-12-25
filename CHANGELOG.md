@@ -9,6 +9,7 @@
 ### Fixed
 
 - What an agent highbar started spent for no test of the run is in the report, in `untagged_totals` of the run and of each spec, and in one line of the terminal after the spec's summary. It is the usage of records with no test context, whose context names no test of the run, or of a test that sent no message because its session `setup` failed. `--max-cost` counted it, but only a run the ceiling stopped said how much it was, and without the first of the three nothing said it was there: an agent that spent 18 USD under another id ended with `0.2 USD` and `complete: true`. The message of a run the ceiling stopped now says `of it in records that count for no test`, where it said `of it with no test context`, which was true only of the first. `stopped.reason`, `totals`, its `complete`, the tests and the exit codes are the same. Additive: `schema_version` is still 1.
+- The project's page on PyPI shows the demo, and its links to the translations, the license and CONTRIBUTING.md open. They were paths of the repository, which PyPI looks for on its own site. When the package is built they now become addresses of the version's tag on GitHub, and a test refuses a path that would be left as it is.
 
 ## 0.3.0
 
