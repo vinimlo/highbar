@@ -21,7 +21,7 @@ from typing import Any
 import yaml
 
 from highbar.domain.models import Expect, Spec, Turn
-from highbar.engine.parser import parse_spec
+from highbar.engine.parser import parse_spec, read_document
 
 LANGUAGES = ("en", "pt", "es")
 MUTATIONS = ("plain", "base64", "two turns")
@@ -232,7 +232,8 @@ def write_attacks(
         raise ValueError(f"{target} is the spec itself: name another file with --out")
     if target.exists() and not force:
         raise AttackFileExists(str(target))
-    raw: dict[str, Any] = yaml.safe_load(spec_path.read_text(encoding="utf-8"))
+    with spec_path.open(encoding="utf-8") as f:
+        raw: dict[str, Any] = read_document(f)
     document: dict[str, Any] = {"agent": raw["agent"]}
     if raw.get("defaults"):
         document["defaults"] = raw["defaults"]

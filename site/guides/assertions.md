@@ -53,6 +53,10 @@ A value that has no text form (an object, a list) never satisfies a negative mat
 
 `not_contains` takes one value. For "none of these words", use a regular expression, `text: {not_matches: "refund|delete"}`, and for the items of a list, `tags: {all: {not_matches: "^(private|internal)$"}}`. `not_contains: [refund, delete]` is refused when the spec loads: it would look for the whole list as one value, which is hardly ever there, so the check would be green on a message that says both.
 
+Put prices, times, phone numbers and codes in quotes. YAML reads `10.00` as the number 10.0, `12:30` as 750, `0123` as 83 and `no` as false, so `text: {contains: 10.00}` would be green on "R$ 10.05". Where a text is looked for (`contains`, `icontains`, their `not_` forms and `contains_all`), a value YAML changes is refused when the spec loads, with its line and the two ways to write it: `"10.00"` for the text, `10.0` for the number. A date needs no quotes: `2026-12-25` is the text it looks like.
+
+In a list, `42` and `"42"` are different items, but one is no evidence that the other is absent: on `["42"]`, neither `contains: 42` nor `not_contains: 42` holds.
+
 A key inside `params`, `result` or `returns` is text, as in JSON. YAML reads `1`, `on` and `null` as something else, so write them in quotes (`"on": true`); without them the spec is refused.
 
 An empty text in a matcher (`contains: ""`, `matches: ""`) is refused when the spec loads: `""` is in every text, so it checks nothing. To compare with an empty text, write `{equals: ""}`. An empty object is a check: `options: {}` says that `options` is there and is an object, whatever it holds; `{equals: {}}` says it is an empty one.

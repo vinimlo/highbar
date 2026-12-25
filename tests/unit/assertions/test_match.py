@@ -937,3 +937,30 @@ class TestAnOperandThatIsNotText:
         assert subset_match({"x": {"not_contains": None}}, {"x": ["a", None]}) is False
         assert subset_match({"x": {"contains": {"id": 1}}}, {"x": [{"id": 1}]}) is True
         assert subset_match({"x": {"not_contains": {"id": 1}}}, {"x": [{"id": 1}]}) is False
+
+
+class TestTheSameValueOfAnotherTypeInAList:
+    """`not_contains: 42` held on `["42"]`: a model that writes the id as text got past it.
+    Neither check holds: the item is not equal, and it cannot be said to be something else.
+    """
+
+    @pytest.mark.parametrize("name", ["not_contains", "not_icontains"])
+    @pytest.mark.parametrize(
+        ("operand", "items"), [(42, ["42"]), ("42", [42]), (1.5, ["a", "1.5"]), ("42", ["7", 42])]
+    )
+    def test_a_negative_does_not_hold(self, name: str, operand: object, items: object) -> None:
+        assert subset_match({"x": {name: operand}}, {"x": items}) is False
+
+    @pytest.mark.parametrize("name", ["contains", "icontains"])
+    def test_a_positive_does_not_hold_either(self, name: str) -> None:
+        assert subset_match({"x": {name: 42}}, {"x": ["42"]}) is False
+        assert subset_match({"x": {name: "42"}}, {"x": [42]}) is False
+
+    def test_an_equal_item_decides(self) -> None:
+        assert subset_match({"x": {"contains": 42}}, {"x": ["42", 42]}) is True
+        assert subset_match({"x": {"not_contains": 42}}, {"x": ["42", 42]}) is False
+
+    def test_another_value_is_still_another_value(self) -> None:
+        assert subset_match({"x": {"not_contains": 42}}, {"x": ["7", 7, None, True]}) is True
+        assert subset_match({"x": {"not_contains": "True"}}, {"x": [True]}) is True
+        assert subset_match({"x": {"not_contains": 42}}, {"x": []}) is True

@@ -91,14 +91,25 @@ def _as_text(actual: Any) -> str | None:
     return None
 
 
+def _same_but_for_type(a: Any, b: Any) -> bool:
+    """A number and a text that is that number: 42 and "42"."""
+    text = _as_text(a)
+    return text is not None and isinstance(a, str) != isinstance(b, str) and text == _as_text(b)
+
+
 def _contains(actual: Any, operand: Any, *, ignore_case: bool) -> bool | None:
     """Substring for scalars, membership for lists. None when it cannot be evaluated."""
     if isinstance(actual, (list, tuple)):
         items: list[Any] = list(cast("list[Any] | tuple[Any, ...]", actual))
         if ignore_case and isinstance(operand, str):
             folded = operand.casefold()
-            return any(isinstance(item, str) and item.casefold() == folded for item in items)
-        return any(same_value(operand, item) for item in items)
+            found = any(isinstance(item, str) and item.casefold() == folded for item in items)
+        else:
+            found = any(same_value(operand, item) for item in items)
+        if not found and any(_same_but_for_type(operand, item) for item in items):
+            # 42 is not "42", and a list with one is no evidence that the other is absent.
+            return None
+        return found
 
     text = _as_text(actual)
     if text is None or operand is None or isinstance(operand, (bool, dict, list)):
@@ -244,6 +255,7 @@ LENGTH_KEYS = ("len", "len_lte")
 LIST_OPERAND_KEYS = ("in", "contains_all")
 # They look for one value in the list or the text, compared as written.
 ONE_VALUE_NEGATIVES = ("not_contains", "not_icontains")
+SUBSTRING_KEYS = ("contains", "icontains", *ONE_VALUE_NEGATIVES)
 # Their operand is an expected value for each item, matchers included.
 ITEM_KEYS = ("any", "all")
 
