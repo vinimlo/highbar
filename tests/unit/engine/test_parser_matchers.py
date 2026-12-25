@@ -376,8 +376,8 @@ def test_an_operand_that_can_be_an_item_still_loads(tmp_path: Path, params: str)
     ("value", "key"),
     [
         ("{1: x}", "1"),
-        ("{on: x}", "True"),
-        ("{filter: {null: x}}", "None"),
+        ("{on: x}", "true"),
+        ("{filter: {null: x}}", "null"),
         ("{items: [{1: x}]}", "1"),
         ("{filter: {equals: {1: x}}}", "1"),
     ],

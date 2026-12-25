@@ -22,7 +22,9 @@ from highbar._narrow import as_dict, as_list
 from highbar.assertions._match import (
     LENGTH_KEYS,
     MATCHER_KEYS,
+    NEGATIVE_KEYS,
     NUMBER_KEYS,
+    ONE_VALUE_NEGATIVES,
     REGEX_KEYS,
     SUBSTRING_KEYS,
     TEXT_MATCHER_KEYS,
@@ -83,7 +85,9 @@ def parse_spec(path: str) -> Spec:
         # `0b_` has the form of a number to YAML and is none to Python.
         raise SpecError(f"{path}: invalid YAML: a value that cannot be read: {e}") from None
     except RecursionError:
-        raise SpecError(f"{path}: invalid YAML: an anchor that holds itself") from None
+        raise SpecError(
+            f"{path}: invalid YAML: too many levels, or an anchor that holds itself"
+        ) from None
 
     try:
         return _parse_spec(raw)
@@ -151,6 +155,12 @@ def _mapping_without_duplicates(loader: _StrictLoader, node: yaml.MappingNode) -
     for key_node, _ in node.value:
         if key_node.tag == _MERGE:
             continue
+        if not isinstance(key_node, yaml.ScalarNode):
+            # `{{message}}` without quotes is a mapping whose key is a mapping.
+            raise SpecError(
+                f"line {key_node.start_mark.line + 1}: a mapping or a list cannot be a key; "
+                'a placeholder needs quotes, like "{{message}}"'
+            )
         key: Any = loader.construct_object(key_node, deep=True)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # PyYAML's stubs
         if key in seen:
             line = key_node.start_mark.line + 1
@@ -165,95 +175,144 @@ _StrictLoader.add_constructor(
 
 
 def read_document(stream: IO[str]) -> Any:
-    """The YAML document as plain values, once each one is what its author typed."""
+    """The YAML document as plain values, once its checks hold as they were typed."""
     loader = _StrictLoader(stream)
     try:
         node = loader.get_single_node()
         if node is None:
             return None
-        if isinstance(node, yaml.MappingNode) and "suites" in (entries := _entries(node)):
-            _check_calls(loader, entries["suites"], set())
+        _check_expects(loader, node)
         return cast("Any", loader).construct_document(node)
     finally:
         cast("Any", loader).dispose()
 
 
-def _entries(node: yaml.MappingNode) -> dict[str, yaml.Node]:
-    """The values of a mapping by key, the ones a `<<` brings and it does not replace included."""
+def _entries(node: yaml.Node | None) -> dict[str, yaml.Node]:
+    """The values of a mapping by key, the ones a `<<` brings and it does not replace included.
+
+    As the document is built: of two sources in a list the first wins, of two `<<` the last.
+    """
+    if not isinstance(node, yaml.MappingNode):
+        return {}
     own: dict[str, yaml.Node] = {}
     merged: dict[str, yaml.Node] = {}
     for key, value in node.value:
         if key.tag == _MERGE:
-            for source in value.value if isinstance(value, yaml.SequenceNode) else [value]:
-                if isinstance(source, yaml.MappingNode):
-                    # The first of two sources wins, as in the document that is built.
-                    merged = {**_entries(source), **merged}
+            sources = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            for source in reversed(sources):
+                merged.update(_entries(source))
         elif isinstance(key, yaml.ScalarNode):
             own[key.value] = value
     return {**merged, **own}
 
 
-def _check_calls(loader: _StrictLoader, node: yaml.Node, seen: set[int]) -> None:
-    """Check the matchers of every `function_calls` under ``node``."""
-    if id(node) in seen:  # an anchor used twice, or one that holds itself
-        return
-    seen.add(id(node))
-    if isinstance(node, yaml.SequenceNode):
-        for item in node.value:
-            _check_calls(loader, item, seen)
-    if not isinstance(node, yaml.MappingNode):
-        return
-    for name, value in _entries(node).items():
-        if name != "function_calls" or not isinstance(value, yaml.SequenceNode):
-            _check_calls(loader, value, seen)
+def _items(node: yaml.Node | None) -> list[yaml.Node]:
+    return node.value if isinstance(node, yaml.SequenceNode) else []
+
+
+def _check_expects(loader: _StrictLoader, root: yaml.Node) -> None:
+    """Check the matchers of every test, in the nodes: what was typed is only there."""
+    checked: set[int] = set()
+    for suite in _items(_entries(root).get("suites")):
+        for test in _items(_entries(suite).get("tests")):
+            for holder in (test, *_items(_entries(test).get("turns"))):
+                expect = _entries(holder).get("expect")
+                if expect is None or id(expect) in checked:  # an anchor many tests share
+                    continue
+                checked.add(id(expect))
+                _check_expect(loader, _entries(expect), checked)
+
+
+def _check_expect(loader: _StrictLoader, expect: dict[str, yaml.Node], checked: set[int]) -> None:
+    for text in (expect.get("response"), _entries(expect.get("llm")).get("model")):
+        _check_line_breaks(_entries(text))
+    for call in _items(expect.get("function_calls")):
+        fields = _entries(call)
+        for field in ("params", "result"):
+            # The names at the top are the tool's own: it may take a `contains`.
+            for argument in _entries(fields.get(field)).values():
+                _check_matchers(loader, argument, checked)
+        _check_matchers(loader, fields.get("returns"), checked)
+        _check_matchers(loader, fields.get("error"), checked)
+
+
+def _check_line_breaks(matchers: dict[str, yaml.Node]) -> None:
+    """Refuse a negative on a block of text that ends in a line break.
+
+    `not_contains: >` keeps the last one, and "delete the account\\n" is in no sentence.
+    """
+    for name in NEGATIVE_KEYS:
+        node = matchers.get(name)
+        if not isinstance(node, yaml.ScalarNode) or node.style not in (">", "|"):
             continue
-        for call in value.value:
-            fields = _entries(call) if isinstance(call, yaml.MappingNode) else {}
-            # A set of its own: the same node may be a note of the suite, met before.
-            typed: set[int] = set()
-            for field, expected in fields.items():
-                if field in ("params", "result") and isinstance(expected, yaml.MappingNode):
-                    # The names at the top are the tool's own: it may take a `contains`.
-                    for argument in _entries(expected).values():
-                        _check_typed(loader, argument, typed)
-                elif field in ("returns", "error"):
-                    _check_typed(loader, expected, typed)
+        if node.value.endswith("\n"):
+            raise SpecError(
+                f"line {node.start_mark.line + 1}: the text of '{name}' ends in a line break, "
+                f"which '{node.style}' keeps, so it would hardly ever be found; "
+                f"write '{node.style}-'"
+            )
 
 
-def _check_typed(loader: _StrictLoader, node: yaml.Node, seen: set[int]) -> None:
+def _check_matchers(loader: _StrictLoader, node: yaml.Node | None, checked: set[int]) -> None:
     """Refuse a text matcher whose value YAML turned into another one.
 
     `contains: 10.00` looked for "10.0", which is in "R$ 10.05", and `not_contains: 12:30`
-    for "750". What was typed is only in the node: the built value is the number alone.
-    A list is a literal, as `validate_expected` reads it, and so is the value of `equals`.
+    for "750". A list is a literal, as `validate_expected` reads it, and so is the value of
+    `equals`.
     """
-    if not isinstance(node, yaml.MappingNode) or id(node) in seen:
+    if node is None or id(node) in checked:
         return
-    seen.add(id(node))
-    for name, value in _entries(node).items():
-        if name in SUBSTRING_KEYS:
-            _check_scalar(loader, name, value)
-        elif name == "contains_all" and isinstance(value, yaml.SequenceNode):
-            for item in value.value:
-                _check_scalar(loader, name, item)
+    checked.add(id(node))
+    matchers = _entries(node)
+    _check_line_breaks(matchers)
+    for name, value in matchers.items():
+        if name in ONE_VALUE_NEGATIVES:
+            if isinstance(value, yaml.ScalarNode) and value.style is None and not value.value:
+                raise SpecError(
+                    f"line {value.start_mark.line + 1}: '{name}' has an empty value (null), "
+                    "which is not text; write what must not be there (null, in a list that "
+                    "must hold no null)"
+                )
+            _check_typed(loader, name, value)
+        elif name in SUBSTRING_KEYS:
+            if isinstance(value, yaml.ScalarNode):
+                _check_typed(loader, name, value)
+        elif name == "contains_all":
+            for item in _items(value):
+                if isinstance(item, yaml.ScalarNode):
+                    _check_typed(loader, name, item)
         elif name != "equals":
-            _check_typed(loader, value, seen)
+            _check_matchers(loader, value, checked)
 
 
-def _check_scalar(loader: _StrictLoader, matcher: str, node: yaml.Node) -> None:
-    if not isinstance(node, yaml.ScalarNode) or node.style is not None:
+def _check_typed(loader: _StrictLoader, matcher: str, node: yaml.Node) -> None:
+    """Refuse a number or a boolean that does not read back as typed, at any depth."""
+    if not isinstance(node, yaml.ScalarNode):
+        for value in (*_entries(node).values(), *_items(node)):
+            _check_typed(loader, matcher, value)
+        return
+    if node.tag == "tag:yaml.org,2002:str":
         return
     value: Any = cast("Any", loader).construct_object(node)
     if not isinstance(value, (bool, int, float)):
         return
     read = str(value).lower() if isinstance(value, bool) else str(value)
-    if read == node.value:
+    if read == (node.value.lower() if isinstance(value, bool) else node.value):
         return
-    raise SpecError(
+    message = (
         f"line {node.start_mark.line + 1}: YAML reads {node.value} as {read}, and '{matcher}' "
-        f'would look for that; quote it ("{node.value}") for the text, or write {read} for '
-        f"the {'boolean' if isinstance(value, bool) else 'number'}"
+        f'would look for that; quote it ("{node.value}") for the text'
     )
+    if cast("Any", loader).resolve(yaml.ScalarNode, read, (True, False)) == node.tag:
+        # Not for 1e-05, how Python writes 0.00001: YAML reads it as a text.
+        message += f", or write {read} for the {'boolean' if isinstance(value, bool) else 'number'}"
+    raise SpecError(message)
+
+
+def _key_not_text(key: Any, where: str) -> str:
+    # A boolean and a null as YAML writes them: True and None are Python's.
+    shown = "null" if key is None else str(key).lower() if isinstance(key, bool) else repr(key)
+    return f"{where}: the key {shown} is not text (quote it)"
 
 
 def _one_line(text: str) -> str:
@@ -501,7 +560,7 @@ def _json_value(value: Any, where: str) -> None:
     if (mapping := as_dict(value)) is not None:
         for key, item in mapping.items():
             if not isinstance(key, str):
-                raise SpecError(f"{where}: the key {key!r} is not text (quote it)")
+                raise SpecError(_key_not_text(key, where))
             _json_value(item, f"{where}.{key}")
         return
     if (items := as_list(value)) is not None:
@@ -1095,7 +1154,7 @@ def _parse_correlate(raw: Any, has_session: bool, has_run: bool) -> dict[str, An
             # Every key of a record is text, so this one would match none: the agent's
             # tagged records would count as untagged, and a late call would leave the
             # test that made it green.
-            raise SpecError(f"{where}: the key {key!r} is not text (quote it)")
+            raise SpecError(_key_not_text(key, where))
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
             raise SpecError(f"{where}.{key}: must be text, a number or a placeholder")
     check_placeholders(
@@ -1613,7 +1672,7 @@ def _check_text_keys(value: Any, where: str) -> None:
     """
     for key, item in (as_dict(value) or {}).items():
         if not isinstance(key, str):
-            raise SpecError(f"{where}: the key {key!r} is not text (quote it)")
+            raise SpecError(_key_not_text(key, where))
         _check_text_keys(item, f"{where}.{key}")
     for index, item in enumerate(as_list(value) or []):
         _check_text_keys(item, f"{where}[{index}]")

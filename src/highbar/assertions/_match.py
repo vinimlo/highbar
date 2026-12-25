@@ -6,6 +6,7 @@ import math
 import operator
 import re
 from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
 from highbar._narrow import as_dict, as_list
@@ -92,9 +93,30 @@ def _as_text(actual: Any) -> str | None:
 
 
 def _same_but_for_type(a: Any, b: Any) -> bool:
-    """A number and a text that is that number: 42 and "42"."""
-    text = _as_text(a)
-    return text is not None and isinstance(a, str) != isinstance(b, str) and text == _as_text(b)
+    """A text and the value it writes: "42" and 42, "10.00" and 10.0, "true" and True."""
+    if isinstance(a, str) == isinstance(b, str):
+        return False
+    text, value = (a, b) if isinstance(a, str) else (b, a)
+    if value is None or isinstance(value, bool):
+        return text.casefold() == ("null" if value is None else str(value).casefold())
+    if not isinstance(value, (int, float)):
+        return False
+    try:
+        # Not float(text): two ids of 17 digits that differ in the last one are one float.
+        return Decimal(text) == Decimal(str(value))
+    except InvalidOperation:
+        return False
+
+
+def _may_be(operand: Any, item: Any) -> bool:
+    """The item is not the operand, and no evidence that the operand is absent either.
+
+    It says the same in another type, or it is an object with every field asked for:
+    `{id: 1}` against `{id: 1, title: "x"}`.
+    """
+    if as_dict(operand):
+        return value_match(operand, item)
+    return _same_but_for_type(operand, item)
 
 
 def _contains(actual: Any, operand: Any, *, ignore_case: bool) -> bool | None:
@@ -106,20 +128,16 @@ def _contains(actual: Any, operand: Any, *, ignore_case: bool) -> bool | None:
             found = any(isinstance(item, str) and item.casefold() == folded for item in items)
         else:
             found = any(same_value(operand, item) for item in items)
-        if not found and any(_same_but_for_type(operand, item) for item in items):
-            # 42 is not "42", and a list with one is no evidence that the other is absent.
-            return None
-        return found
+        return None if not found and any(_may_be(operand, item) for item in items) else found
 
     text = _as_text(actual)
-    if text is None or operand is None or isinstance(operand, (bool, dict, list)):
-        # None of these is text either: `contains: true` held on "untrue", and
+    if text is None or isinstance(operand, bool) or not isinstance(operand, (str, int, float)):
+        # Nothing else is text either: `contains: true` held on "untrue", and
         # `not_contains: [a, b]` looked for "['a', 'b']", which is in no text.
         return None
     needle = str(operand)
-    if ignore_case:
-        return needle.casefold() in text.casefold()
-    return needle in text
+    found = needle.casefold() in text.casefold() if ignore_case else needle in text
+    return None if not found and _may_be(operand, actual) else found
 
 
 def _positive(ignore_case: bool) -> Callable[[Any, Any], bool]:
@@ -256,6 +274,7 @@ LIST_OPERAND_KEYS = ("in", "contains_all")
 # They look for one value in the list or the text, compared as written.
 ONE_VALUE_NEGATIVES = ("not_contains", "not_icontains")
 SUBSTRING_KEYS = ("contains", "icontains", *ONE_VALUE_NEGATIVES)
+NEGATIVE_KEYS = (*ONE_VALUE_NEGATIVES, "not_matches", "not_imatches")
 # Their operand is an expected value for each item, matchers included.
 ITEM_KEYS = ("any", "all")
 
@@ -452,6 +471,8 @@ def validate_expected(expected: Any, where: str) -> None:
                 "(inside 'all' for the items of a list)"
             )
             raise ValueError(msg)
+        # Matched against each item, so a matcher in it is one, and so is a misspelled one.
+        validate_expected(operand, f"{where}.{key}")
 
     for key in REGEX_KEYS:
         if key not in mapping:

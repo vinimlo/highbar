@@ -361,7 +361,7 @@ correlate: {conversation_id: "{{session.conversation_id}}"}
             parse_spec(_spec(tmp_path, ATTACH + "correlate: {}\n"))
 
     @pytest.mark.parametrize(
-        ("key", "read_as"), [("1", "1"), ("01", "1"), ("on", "True"), ("null", "None")]
+        ("key", "read_as"), [("1", "1"), ("01", "1"), ("on", "true"), ("null", "null")]
     )
     def test_correlate_refuses_a_key_that_is_not_text(
         self, tmp_path: Path, key: str, read_as: str
