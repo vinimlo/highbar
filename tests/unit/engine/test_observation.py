@@ -14,6 +14,8 @@ from highbar.domain.models import (
     AgentConfig,
     Expect,
     FunctionCallExpect,
+    LlmCall,
+    LlmExpect,
     ResponseExpect,
     RunSummary,
     Spec,
@@ -349,6 +351,54 @@ class TestAKeyNoRecordHas:
         results, _, _ = _run(cases, FakeAgent(script), correlate={"conversation_id": "{{test.id}}"})
 
         assert [result.status for _, result in results] == [Status.PASSED, Status.PASSED]
+
+    @pytest.mark.parametrize(
+        ("expect", "call", "says"),
+        [
+            (CALLS_LOOKUP, "lookup", "passes with it and fails without it"),
+            (Expect(forbid=("refund",)), "refund", "fails with it and passes without it"),
+        ],
+    )
+    def test_the_call_of_another_test_decides_nothing(
+        self, expect: Expect, call: str, says: str
+    ) -> None:
+        """The first test's late call landed in the window of the second, which passed on it."""
+        summary = self._summary(self._late(call=call), SAYS_OK, expect)
+
+        first, second = summary.tests
+        assert (first.status, second.status) == (Status.PASSED, Status.ERROR)
+        (error,) = second.errors
+        assert f"{call} has another test's value in its context" in error
+        assert "'test' has the value 'tset' was to have" in error
+        assert says in error
+
+    def test_beside_the_tests_own_call_it_changes_nothing(self) -> None:
+        sent: list[str] = []
+
+        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
+            sent.append(test_id)
+            own = Window(tools=[_tool("lookup", test=test_id)])
+            return (Window(), own) if len(sent) == 1 else own
+
+        summary = self._summary(FakeAgent(script), SAYS_OK, CALLS_LOOKUP)
+
+        assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
+
+    def test_nor_does_the_model_call_of_another_test(self) -> None:
+        sent: list[str] = []
+
+        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
+            sent.append(test_id)
+            if len(sent) > 1:
+                return Window()
+            late = LlmCall(ts=2.0, context={"test": test_id}, model="m", roles=("system",))
+            return Window(), Window(llms=[late])
+
+        summary = self._summary(FakeAgent(script), SAYS_OK, Expect(llm=LlmExpect(max_calls=1)))
+
+        first, second = summary.tests
+        assert (first.status, second.status) == (Status.PASSED, Status.ERROR)
+        assert "another test's value in its context" in second.errors[0]
 
 
 class TestHello:
