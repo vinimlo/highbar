@@ -295,6 +295,41 @@ class TestANegativeThatCannotTell:
         with pytest.raises(SpecError, match=rf"line \d+: .*'{matcher}' ends in a line break"):
             parse_spec(str(self._block(tmp_path, matcher, style, where)))
 
+    def test_a_block_in_the_model_of_a_call(self, tmp_path: Path) -> None:
+        path = tmp_path / "test.highbar.yaml"
+        path.write_text(
+            f"{AGENT}suites:\n  - name: s\n    tests:\n      - trigger: hi\n        expect:\n"
+            "          llm:\n            model:\n              not_contains: >\n"
+            "                mini\n"
+        )
+        with pytest.raises(SpecError, match="line 9: .*'not_contains' ends in a line break"):
+            parse_spec(str(path))
+
+    def test_a_block_inside_an_object(self, tmp_path: Path) -> None:
+        path = tmp_path / "test.highbar.yaml"
+        path.write_text(
+            f"{AGENT}suites:\n  - name: s\n    tests:\n      - trigger: hi\n        expect:\n"
+            "          function_calls:\n            - name: send\n              params:\n"
+            "                docs:\n                  not_contains:\n"
+            "                    note: |\n                      paid\n"
+        )
+        with pytest.raises(SpecError, match="line 12: .*'not_contains' ends in a line break"):
+            parse_spec(str(path))
+
+    def test_a_verbose_regex_may_end_in_one(self, tmp_path: Path) -> None:
+        # `(?x)` ignores it, so the pattern finds what it says.
+        path = tmp_path / "test.highbar.yaml"
+        path.write_text(
+            f"{AGENT}suites:\n  - name: s\n    tests:\n      - trigger: hi\n        expect:\n"
+            "          response:\n            not_matches: |\n              (?x)\n"
+            "              refund   # money\n              | delete\n"
+        )
+        parse_spec(str(path))
+
+    @pytest.mark.parametrize("operand", ["{equals: {match: x, field: y}}", "{equals: [1, 2]}"])
+    def test_equals_is_the_way_out_the_messages_give(self, tmp_path: Path, operand: str) -> None:
+        _load(tmp_path, f"{{name: send, params: {{f: {{not_contains: {operand}}}}}}}")
+
     @pytest.mark.parametrize("where", ["params", "error", "response"])
     def test_a_block_without_the_line_break_loads(self, tmp_path: Path, where: str) -> None:
         parse_spec(str(self._block(tmp_path, "not_contains", ">-", where)))

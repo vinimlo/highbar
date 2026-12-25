@@ -1026,3 +1026,55 @@ class TestAnObjectLookedForInAList:
 
     def test_contains_still_asks_for_the_whole_object(self) -> None:
         assert subset_match({"x": {"contains": {"id": 1}}}, {"x": [{"id": 1, "n": 0}]}) is False
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            ({"id": 1}, {"id": "1"}),
+            ({"id": {"equals": 1}}, {"id": "1"}),
+            ({"id": {"in": [1, 2]}}, {"id": "2"}),
+            ({"price": {"gt": 100}}, {"price": "150"}),
+            ({"id": 1, "note": {"not_contains": "paid"}}, {"id": 1, "note": None}),
+            ({"id": 1, "note": {"not_matches": "paid"}}, {"id": 1, "note": True}),
+            ({"by": {"id": 1}}, {"by": {"id": "1", "n": 0}}),
+        ],
+    )
+    def test_a_field_that_cannot_be_told_is_not_absence(
+        self, operand: dict[str, object], item: dict[str, object]
+    ) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": [item]}) is False
+        assert subset_match({"x": {"contains": operand}}, {"x": [item]}) is False
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            ({"price": {"gt": 100}}, {"price": "50"}),
+            ({"price": {"gt": 100}}, {"price": None}),
+            ({"price": {"gt": 100}}, {"price": "a lot"}),
+            ({"title": {"contains": "refund"}}, {"title": None}),
+            ({"id": 1, "note": {"not_contains": "paid"}}, {"id": 1, "note": "paid"}),
+            ({"by": {"id": 1}}, {"by": 1}),
+            ({"by": {}}, {"by": None}),
+        ],
+    )
+    def test_a_field_that_says_otherwise_is(
+        self, operand: dict[str, object], item: dict[str, object]
+    ) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": [item]}) is True
+
+    def test_not_icontains_ignores_the_case_of_a_field(self) -> None:
+        assert subset_match({"x": {"not_icontains": {"n": "ANA"}}}, {"x": [{"n": "ana"}]}) is False
+        assert subset_match({"x": {"not_contains": {"n": "ANA"}}}, {"x": [{"n": "ana"}]}) is True
+
+    def test_equals_asks_for_the_whole_item(self) -> None:
+        """The way out for an object that looks like a matcher, and for a list of lists."""
+        whole = {"not_contains": {"equals": {"id": 1}}}
+        assert subset_match({"x": whole}, {"x": [{"id": 1, "title": "a"}]}) is True
+        assert subset_match({"x": whole}, {"x": [{"id": 1}]}) is False
+        assert subset_match(
+            {"x": {"contains": {"equals": {"match": "x"}}}}, {"x": [{"match": "x"}]}
+        )
+        rows = {"not_contains": {"equals": [1, 2]}}
+        assert subset_match({"x": rows}, {"x": [[1, 2], [3]]}) is False
+        assert subset_match({"x": rows}, {"x": [[1], [2]]}) is True
+        assert subset_match({"x": {"not_contains": {"equals": 42}}}, {"x": ["42"]}) is False
