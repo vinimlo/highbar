@@ -440,6 +440,24 @@ def _tag_hint(correlate: Mapping[Any, Any], otlp: bool = False) -> str:
     )
 
 
+def _context_keys(window: Window) -> dict[str, list[Any]]:
+    """The keys the records of a window have in their context, with the values of each."""
+    keys: dict[str, list[Any]] = {}
+    for record in (*window.tools, *window.turns, *window.llms, *window.retrievals):
+        for key, value in record.context.items():
+            keys.setdefault(key, []).append(value)
+    return dict(sorted(keys.items()))
+
+
+def _key_meant(keys: Mapping[str, list[Any]], correlate: Mapping[str, Any]) -> str:
+    """The key that has the value agent.correlate looks for under another name, if any."""
+    for name, expected in correlate.items():
+        for key, values in keys.items():
+            if any(same_value(value, expected) for value in values):
+                return f"; '{key}' has the value '{name}' was to have"
+    return ""
+
+
 def _any_record(*windows: Window) -> bool:
     return any(w.tools or w.turns or w.llms or w.retrievals for w in windows)
 
@@ -1987,12 +2005,12 @@ class TestRunner:
         records = [*window.tools, *window.turns]
         if self._otlp:
             return self._not_observed_otlp(len(records), correlate)
-        keys = sorted({key for record in records for key in record.context})
+        keys = _context_keys(window)
         if keys:
             return (
                 f"not observed: no trace record in {self._collector.path} carries the keys "
                 f"of agent.correlate ({describe(correlate)}); the ones read while this test "
-                f"ran have context keys: {', '.join(keys)}"
+                f"ran have context keys: {', '.join(keys)}{_key_meant(keys, correlate)}"
             )
         if records:
             return (
@@ -3049,10 +3067,16 @@ class TestRunner:
         # What other reads shared with this one: only what has none of its keys either.
         shared = classify(shared or Window(), execution.correlate).unattributed
         untagged = classified.unattributed.tools
+        # The spec names a key and the records carry only others: one of the two is wrong,
+        # and the window says nothing of whose they are. With no context at all, as from the
+        # bare decorator, it is all there is to go by, and so it is with the default key.
+        other_keys = not _is_default(execution.correlate) and any(
+            value is not None for values in _context_keys(window).values() for value in values
+        )
         # With --jobs, a call shared by another read was warned about by that read.
         if untagged and (classified.correlated or self._parallel):
             self._warn_once(UNATTRIBUTED_WARNING, execution.correlate)
-        elif untagged and (self._managed or not observes):
+        elif untagged and not (observes and (other_keys or not self._managed)):
             # An attached test that checks tool calls errors instead, and says why (FR2).
             self._warn_once(NO_CONTEXT_WARNING, execution.correlate)
 
@@ -3062,8 +3086,8 @@ class TestRunner:
             if not log.proxy:
                 # With the proxy's records, the agent's usage here is shown, not added.
                 self._suspect_window(previous, stray, execution.correlate)
-            if observes and not self._managed:
-                # Attach mode: the agent may serve other traffic, and there is no
+            if observes and (other_keys or not self._managed):
+                # Attach mode too: the agent may serve other traffic, and there is no
                 # `hello` from a fresh file to rely on.
                 return unverified(self._not_observed_attached(window, execution.correlate))
             # Nothing in the window is tagged: it is all there is to go by. An attached
