@@ -144,7 +144,7 @@ def _not_ruled_out(expected: Any, actual: Any, *, ignore_case: bool, whole: bool
     if isinstance(expected, str) and isinstance(actual, str):
         if not whole:
             # `|` keeps the last line break of a block, and the value may not have it.
-            expected, actual = expected.rstrip("\n"), actual.rstrip("\n")
+            expected, actual = expected.removesuffix("\n"), actual.removesuffix("\n")
         return expected == actual or (ignore_case and expected.casefold() == actual.casefold())
     return same_value(expected, actual) or _same_but_for_type(expected, actual)
 
@@ -153,8 +153,6 @@ def _may_hold(key: str, operand: Any, actual: Any) -> bool:
     """Whether a matcher holds, or fails only because the value is of another type."""
     if _CONDITIONS[key](actual, operand):
         return True
-    if isinstance(operand, str) and operand.endswith("\n"):
-        return _may_hold(key, operand.rstrip("\n"), actual)
     if key in NEGATIVE_KEYS:
         # Neither it nor its positive holds: the value has no text to look at.
         return not _CONDITIONS[key.removeprefix("not_")](actual, operand)
@@ -167,7 +165,7 @@ def _may_hold(key: str, operand: Any, actual: Any) -> bool:
             return False
     if key in ("equals", "in"):
         options = cast("list[Any]", operand) if key == "in" else [operand]
-        return any(_same_but_for_type(option, actual) for option in options)
+        return any(_may_be(option, actual, ignore_case=False, whole=True) for option in options)
     return False
 
 

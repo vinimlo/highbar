@@ -327,6 +327,21 @@ class TestANegativeThatCannotTell:
         )
         parse_spec(str(path))
 
+    @pytest.mark.parametrize("matcher", ["contains", "icontains", "matches", "not_contains"])
+    def test_a_block_that_a_field_is_searched_for_is_refused(
+        self, tmp_path: Path, matcher: str
+    ) -> None:
+        """ "refund\\n" is in no note, so no item would ever be the one that must not be there."""
+        path = tmp_path / "test.highbar.yaml"
+        path.write_text(
+            f"{AGENT}suites:\n  - name: s\n    tests:\n      - trigger: hi\n        expect:\n"
+            "          function_calls:\n            - name: send\n              params:\n"
+            "                docs:\n                  not_contains:\n                    note:\n"
+            f"                      {matcher}: |\n                        refund\n"
+        )
+        with pytest.raises(SpecError, match=f"line 13: .*'{matcher}' ends in a line break"):
+            parse_spec(str(path))
+
     def test_a_verbose_regex_may_end_in_one(self, tmp_path: Path) -> None:
         # `(?x)` ignores it, so the pattern finds what it says.
         path = tmp_path / "test.highbar.yaml"

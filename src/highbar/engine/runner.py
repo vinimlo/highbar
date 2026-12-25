@@ -452,15 +452,10 @@ _Record = TypeVar("_Record", Trace, TurnRecord, LlmCall, Retrieval)
 # What a value of agent.correlate that is of one execution comes from. A constant and
 # `{{run.*}}` are the same in all of them.
 _OF_ONE_EXECUTION = re.compile(r"\{\{\s*(?:test\.id|session\.)")
+_TEST_ID = re.compile(r"\{\{\s*test\.id")
 
-
-def _is_no_accident(key: str, name: str, value: str) -> bool:
-    """Whether ``value`` under ``key`` is the one ``name`` was to have, and not another's.
-
-    A test id, or a conversation's UUID, is nobody else's. A conversation may also be `7`,
-    and so may a user: that says something only under nearly the same key.
-    """
-    return len(value) >= 16 or difflib.SequenceMatcher(None, key, name).ratio() >= 0.8
+# A shorter value may be of anything: a conversation `7`, and a user or a version `7`.
+_NO_ACCIDENT = 16
 
 
 @dataclass(frozen=True)
@@ -798,6 +793,7 @@ class TestRunner:
         # The executions with each value of agent.correlate that comes from one: its test id
         # or its session. A session may be shared, and then its value names none of them.
         self._by_value: dict[str, list[_Execution]] = {}
+        self._right_key_seen = False
         self._findings: list[_Finding] = []
         self._gates: dict[int, _Gate] = {}
         self._reported: dict[int, _Reported] = {}
@@ -888,6 +884,7 @@ class TestRunner:
         self._stopped, self._stop_reason = None, None
         self._strays = []
         self._by_value = {}
+        self._right_key_seen = False
         self._warned = set()
         self._inventory, self._seen, self._undeclared = None, set(), {}
         self._trace_tools, self._issued = spec.agent.trace_tools, set()
@@ -1567,7 +1564,7 @@ class TestRunner:
         window, unreadable = self._read()
         self._cursor = window.end
         self._absorb(window)
-        window, theirs = self._of_others(window, current=None)
+        window, theirs = self._of_others(window, last.correlate, current=None)
         self._judge_others(theirs, current=None)
         untagged = self._untagged(window.tools, last)
         self._judge_late([t for t in window.tools if t not in untagged], current=None)
@@ -1793,40 +1790,43 @@ class TestRunner:
 
     def _key_meant(self, context: Mapping[str, Any]) -> _KeyMeant | None:
         """The one execution ``context`` names, under a key other than the one agent.correlate
-        has, which is misspelled, there or in the agent."""
+        has, which is misspelled, there or in the agent.
+
+        A test id is highbar's own, and says it anywhere. A conversation's id says it only
+        while no record has the right key: an agent that writes the key may name another
+        conversation under a key of its own, such as the one this one was forked from.
+        """
         named: dict[int, _KeyMeant] = {}
         for key, value in context.items():
-            owners = [] if isinstance(value, bool) else self._by_value.get(str(value), [])
-            if len(owners) != 1:
+            owners = self._by_value.get(str(value), [])
+            if len(owners) != 1 or len(str(value)) < _NO_ACCIDENT:
                 continue
             (owner,) = owners
             if attribute(context, owner.correlate) is not Attribution.UNATTRIBUTED:
                 continue  # its other keys say that it is of another
             for name, expected in owner.correlate.items():
-                missing = str(expected) == str(value) and context.get(name) is None
-                if missing and _is_no_accident(key, str(name), str(value)):
+                if str(expected) != str(value) or context.get(name) is not None:
+                    continue
+                if not self._right_key_seen or _TEST_ID.search(str(self._correlate[name])):
                     named.setdefault(id(owner), _KeyMeant(owner, key, str(name)))
         return next(iter(named.values())) if len(named) == 1 else None
 
-    def _of_others(self, window: Window, current: _Execution | None) -> tuple[Window, Window]:
-        """``window`` without the records that name another execution under another key, and
-        those, with the keys agent.correlate asks for, as if the agent had written them."""
+    def _of_others(
+        self, window: Window, correlate: Mapping[str, Any], current: _Execution | None
+    ) -> tuple[Window, Window]:
+        """``window`` without the records that name another execution than ``current`` under
+        another key, and those."""
         if self._otlp or self._parallel:
             return window, Window()
+        self._right_key_seen = self._right_key_seen or classify(window, correlate).correlated
 
         def split(records: Sequence[_Record]) -> tuple[list[_Record], list[_Record]]:
             rest: list[_Record] = []
             theirs: list[_Record] = []
             for record in records:
                 meant = self._key_meant(record.context)
-                if meant is None or meant.execution is current:
-                    rest.append(record)
-                    continue
-                context = {**record.context, **meant.execution.correlate}
-                theirs.append(replace(record, context=context))
-                if not isinstance(record, TurnRecord) or record.usage is not None:
-                    # A turn that says nothing but its test changes nothing where it lands.
-                    self._warn_other_key(meant)
+                of_another = meant is not None and meant.execution is not current
+                (theirs if of_another else rest).append(record)
             return rest, theirs
 
         tools, their_tools = split(window.tools)
@@ -1844,10 +1844,26 @@ class TestRunner:
         )
 
     def _judge_others(self, theirs: Window, current: _Execution | None) -> None:
-        self._late_proxy(theirs.llms, current)
-        self._judge_late(theirs.tools, current)
-        self._judge_late_usage(theirs.turns, current)
-        self._judge_late_records(theirs.llms, theirs.retrievals, current)
+        """Judge ``theirs`` as any late record, with the keys agent.correlate asks for, as if
+        the agent had written them."""
+
+        def tagged(records: Sequence[_Record]) -> list[_Record]:
+            named: list[_Record] = []
+            for record in records:
+                meant = self._key_meant(record.context)
+                assert meant is not None  # what put it in ``theirs``
+                context = {**record.context, **meant.execution.correlate}
+                named.append(replace(record, context=context))
+                if not isinstance(record, TurnRecord) or record.usage is not None:
+                    # A turn that says nothing but its test changes nothing where it lands.
+                    self._warn_other_key(meant)
+            return named
+
+        llms = tagged(theirs.llms)
+        self._late_proxy(llms, current)
+        self._judge_late(tagged(theirs.tools), current)
+        self._judge_late_usage(tagged(theirs.turns), current)
+        self._judge_late_records(llms, tagged(theirs.retrievals), current)
 
     def _judge_late(self, tools: list[Trace], current: _Execution | None) -> None:
         """Calls tagged with an earlier execution count for it, though its window closed."""
@@ -3112,7 +3128,7 @@ class TestRunner:
             self._suspect_ended(execution, fresh.tools, fresh.turns, unreadable)
         # With --jobs, the one before is every one that ended, suspected above.
         previous = self._last_read(execution) if not self._parallel else None
-        window, theirs = self._of_others(window, execution)
+        window, theirs = self._of_others(window, execution.correlate, execution)
         self._judge_others(theirs, execution)
         result = self._verdict(
             window,
@@ -3124,6 +3140,7 @@ class TestRunner:
             start,
             observes=observes,
             shared=shared,
+            theirs=theirs,
         )
         if late_reply is not None:
             # Its records still counted, as in any window; the reply was never seen.
@@ -3155,11 +3172,13 @@ class TestRunner:
         *,
         observes: bool,
         shared: Window | None = None,
+        theirs: Window | None = None,
     ) -> TestResult:
         """What ``window`` says of this turn: its records counted, and it checked against them.
 
         ``shared`` (--jobs) holds the untagged records other reads took in while this turn
         was in flight: they may be its own, as the untagged ones in ``window`` may be.
+        ``theirs`` holds what was read with it, and names another test under another key.
         """
 
         def unverified(error: str) -> TestResult:
@@ -3185,6 +3204,17 @@ class TestRunner:
             if not log.proxy:
                 # With the proxy's records, the agent's usage here is shown, not added.
                 self._suspect_window(previous, stray, execution.correlate)
+            if (
+                observes
+                and theirs is not None
+                and _any_record(replace(theirs, turns=[]) if self._managed else theirs)
+                and not _any_record(window)
+            ):
+                # As with the right key: the agent says whose its calls are, and none is this
+                # test's. A late `turn` alone does not say it of an agent highbar started: the
+                # middleware writes `test`, whatever key the calls have.
+                of_others = Classified(Window(), theirs, Window())
+                return unverified(self._not_observed(of_others, execution.correlate))
             if observes and not self._managed:
                 # Attach mode: the agent may serve other traffic, and there is no
                 # `hello` from a fresh file to rely on.
