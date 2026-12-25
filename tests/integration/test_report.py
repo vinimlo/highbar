@@ -901,14 +901,23 @@ def test_report_cannot_be_a_spec_file(project: _Project) -> None:
 
 
 @pytest.mark.timeout(30)
-def test_i1_a_yaml_key_that_is_not_text_keeps_every_result(project: _Project) -> None:
-    """YAML reads a bare `on:` as a boolean: the run and its report have to survive it."""
-    spec = project.spec("function_calls: [{name: switch, params: {on: true, device: lamp}}]")
+def test_i1_a_yaml_key_that_is_not_text_is_refused_and_the_report_says_so(
+    project: _Project,
+) -> None:
+    """YAML reads a bare `on:` as a boolean, which no argument is called: quoted, it runs."""
+    params = "function_calls: [{name: switch, params: {%s: true, device: lamp}}]"
 
-    result = project.run(spec)
+    refused = project.run(project.spec(params % "on"))
 
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "Traceback" not in result.stdout + result.stderr
+    assert refused.returncode == 2, refused.stdout + refused.stderr
+    assert "Traceback" not in refused.stdout + refused.stderr
+    data = project.data()
+    assert (data["exit_code"], data["stopped"]["reason"]) == (2, "spec_invalid")
+    assert "the key true is not text (quote it)" in data["stopped"]["message"]
+
+    quoted = project.run(project.spec(params % '"on"'))
+
+    assert quoted.returncode == 1, quoted.stdout + quoted.stderr
     data = project.data()
     assert (data["exit_code"], data["complete"]) == (1, True)
     assert data["summary"]["failed"] == 1
