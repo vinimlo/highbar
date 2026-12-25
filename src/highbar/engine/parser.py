@@ -13,7 +13,7 @@ import re
 import shlex
 from dataclasses import replace
 from datetime import date
-from typing import Any
+from typing import IO, Any, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -24,6 +24,7 @@ from highbar.assertions._match import (
     MATCHER_KEYS,
     NUMBER_KEYS,
     REGEX_KEYS,
+    SUBSTRING_KEYS,
     TEXT_MATCHER_KEYS,
     validate_expected,
 )
@@ -67,7 +68,7 @@ def parse_spec(path: str) -> Spec:
     """
     try:
         with open(path, encoding="utf-8") as f:
-            raw = yaml.load(f, Loader=_StrictLoader)  # noqa: S506 — a SafeLoader subclass
+            raw = read_document(f)
     except FileNotFoundError:
         raise SpecError(f"{path}: no such file") from None
     except UnicodeDecodeError as e:
@@ -78,6 +79,11 @@ def parse_spec(path: str) -> Spec:
         raise SpecError(f"{path}: invalid YAML: {_one_line(str(e))}") from None
     except SpecError as e:
         raise SpecError(f"{path}: {e}") from None
+    except ValueError as e:
+        # `0b_` has the form of a number to YAML and is none to Python.
+        raise SpecError(f"{path}: invalid YAML: a value that cannot be read: {e}") from None
+    except RecursionError:
+        raise SpecError(f"{path}: invalid YAML: an anchor that holds itself") from None
 
     try:
         return _parse_spec(raw)
@@ -128,10 +134,22 @@ class _StrictLoader(yaml.SafeLoader):
     """
 
 
+_TIMESTAMP = "tag:yaml.org,2002:timestamp"
+_MERGE = "tag:yaml.org,2002:merge"
+
+# A date without quotes is the text that was typed: JSON has no dates, so nothing an agent
+# sends or records could equal one. A copy, because the table is SafeLoader's own and the
+# process may be the author's (`highbar.run()`).
+_StrictLoader.yaml_implicit_resolvers = {
+    first: [(tag, pattern) for tag, pattern in resolvers if tag != _TIMESTAMP]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
 def _mapping_without_duplicates(loader: _StrictLoader, node: yaml.MappingNode) -> dict[Any, Any]:
     seen: set[Any] = set()
     for key_node, _ in node.value:
-        if key_node.tag == "tag:yaml.org,2002:merge":
+        if key_node.tag == _MERGE:
             continue
         key: Any = loader.construct_object(key_node, deep=True)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # PyYAML's stubs
         if key in seen:
@@ -144,6 +162,98 @@ def _mapping_without_duplicates(loader: _StrictLoader, node: yaml.MappingNode) -
 _StrictLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_without_duplicates
 )
+
+
+def read_document(stream: IO[str]) -> Any:
+    """The YAML document as plain values, once each one is what its author typed."""
+    loader = _StrictLoader(stream)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return None
+        if isinstance(node, yaml.MappingNode) and "suites" in (entries := _entries(node)):
+            _check_calls(loader, entries["suites"], set())
+        return cast("Any", loader).construct_document(node)
+    finally:
+        cast("Any", loader).dispose()
+
+
+def _entries(node: yaml.MappingNode) -> dict[str, yaml.Node]:
+    """The values of a mapping by key, the ones a `<<` brings and it does not replace included."""
+    own: dict[str, yaml.Node] = {}
+    merged: dict[str, yaml.Node] = {}
+    for key, value in node.value:
+        if key.tag == _MERGE:
+            for source in value.value if isinstance(value, yaml.SequenceNode) else [value]:
+                if isinstance(source, yaml.MappingNode):
+                    # The first of two sources wins, as in the document that is built.
+                    merged = {**_entries(source), **merged}
+        elif isinstance(key, yaml.ScalarNode):
+            own[key.value] = value
+    return {**merged, **own}
+
+
+def _check_calls(loader: _StrictLoader, node: yaml.Node, seen: set[int]) -> None:
+    """Check the matchers of every `function_calls` under ``node``."""
+    if id(node) in seen:  # an anchor used twice, or one that holds itself
+        return
+    seen.add(id(node))
+    if isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            _check_calls(loader, item, seen)
+    if not isinstance(node, yaml.MappingNode):
+        return
+    for name, value in _entries(node).items():
+        if name != "function_calls" or not isinstance(value, yaml.SequenceNode):
+            _check_calls(loader, value, seen)
+            continue
+        for call in value.value:
+            fields = _entries(call) if isinstance(call, yaml.MappingNode) else {}
+            # A set of its own: the same node may be a note of the suite, met before.
+            typed: set[int] = set()
+            for field, expected in fields.items():
+                if field in ("params", "result") and isinstance(expected, yaml.MappingNode):
+                    # The names at the top are the tool's own: it may take a `contains`.
+                    for argument in _entries(expected).values():
+                        _check_typed(loader, argument, typed)
+                elif field in ("returns", "error"):
+                    _check_typed(loader, expected, typed)
+
+
+def _check_typed(loader: _StrictLoader, node: yaml.Node, seen: set[int]) -> None:
+    """Refuse a text matcher whose value YAML turned into another one.
+
+    `contains: 10.00` looked for "10.0", which is in "R$ 10.05", and `not_contains: 12:30`
+    for "750". What was typed is only in the node: the built value is the number alone.
+    A list is a literal, as `validate_expected` reads it, and so is the value of `equals`.
+    """
+    if not isinstance(node, yaml.MappingNode) or id(node) in seen:
+        return
+    seen.add(id(node))
+    for name, value in _entries(node).items():
+        if name in SUBSTRING_KEYS:
+            _check_scalar(loader, name, value)
+        elif name == "contains_all" and isinstance(value, yaml.SequenceNode):
+            for item in value.value:
+                _check_scalar(loader, name, item)
+        elif name != "equals":
+            _check_typed(loader, value, seen)
+
+
+def _check_scalar(loader: _StrictLoader, matcher: str, node: yaml.Node) -> None:
+    if not isinstance(node, yaml.ScalarNode) or node.style is not None:
+        return
+    value: Any = cast("Any", loader).construct_object(node)
+    if not isinstance(value, (bool, int, float)):
+        return
+    read = str(value).lower() if isinstance(value, bool) else str(value)
+    if read == node.value:
+        return
+    raise SpecError(
+        f"line {node.start_mark.line + 1}: YAML reads {node.value} as {read}, and '{matcher}' "
+        f'would look for that; quote it ("{node.value}") for the text, or write {read} for '
+        f"the {'boolean' if isinstance(value, bool) else 'number'}"
+    )
 
 
 def _one_line(text: str) -> str:
