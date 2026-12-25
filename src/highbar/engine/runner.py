@@ -1911,7 +1911,7 @@ class TestRunner:
         return None
 
     def _of_another(
-        self, record: Trace | LlmCall | Retrieval, execution: _Execution
+        self, record: Trace | TurnRecord | LlmCall | Retrieval, execution: _Execution
     ) -> _KeyMeant | None:
         """The other execution whose value this record has, under another key."""
         meant = None if self._otlp else self._key_meant(record.context)
@@ -3212,24 +3212,28 @@ class TestRunner:
             traces = window.tools
             llms, retrievals = window.llms, window.retrievals
             log.tools = list(traces)
-            log.records = stray if self._managed else []
+            counted = window.turns if self._managed else []
+            # The usage that has another test's value, under another key, counts for none.
+            theirs = [turn for turn in counted if self._of_another(turn, execution)]
+            log.records = self._read_usage([turn for turn in counted if turn not in theirs])
+            log.untagged = self._read_usage(theirs)
             log.turns = list(window.turns)
             execution.on_faith = execution.on_faith or self._managed
             if expect.check is not None and not (self._managed and observes):
                 # highbar's own checks read an untagged window only in that case (a fresh
                 # file whose hello it waited for): expect.check reads what they read.
                 log.unobserved = self._not_observed_attached(window, execution.correlate)
-            if log.records:
+            if log.records or log.untagged:
                 self._warn_once(NO_CONTEXT_USAGE_WARNING, execution.correlate)
             errors = self._check(traces, response, expect)
             # One that has another test's value, under another key, is no evidence of this
             # one: neither for it nor against it.
             of_others = [(t, m) for t in traces if (m := self._of_another(t, execution))]
             if of_others:
-                theirs = [tool for tool, _ in of_others]
-                foreign = ANOTHERS_VALUE.format(names=_names(theirs), meant=of_others[0][1])
+                late = [tool for tool, _ in of_others]
+                foreign = ANOTHERS_VALUE.format(names=_names(late), meant=of_others[0][1])
                 log.unobserved = log.unobserved or f"{foreign}. {ONE_KEY}"
-                own = [t for t in traces if not any(t is tool for tool in theirs)]
+                own = [t for t in traces if not any(t is tool for tool in late)]
                 if bool(errors) != bool(self._check(own, response, expect)):
                     return unverified(
                         f"{foreign}, and this test {'fails' if errors else 'passes'} with it and "

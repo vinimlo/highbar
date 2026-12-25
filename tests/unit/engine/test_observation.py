@@ -12,6 +12,7 @@ from highbar.assertions.function_calls import FunctionCallsAssertion
 from highbar.assertions.response import ResponseAssertion
 from highbar.domain.models import (
     AgentConfig,
+    Budget,
     Expect,
     FunctionCallExpect,
     LlmCall,
@@ -24,6 +25,7 @@ from highbar.domain.models import (
     Trace,
     Turn,
     TurnRecord,
+    Usage,
     Window,
 )
 from highbar.domain.models import (
@@ -399,6 +401,34 @@ class TestAKeyNoRecordHas:
         first, second = summary.tests
         assert (first.status, second.status) == (Status.PASSED, Status.ERROR)
         assert "another test's value in its context" in second.errors[0]
+
+    @pytest.mark.parametrize(
+        ("own", "status"),
+        [
+            pytest.param([], Status.ERROR, id="nothing of its own"),
+            pytest.param([50], Status.ERROR, id="over the limit with the other's only"),
+            pytest.param([5], Status.PASSED, id="within it either way"),
+        ],
+    )
+    def test_the_usage_of_another_test_is_not_this_ones(
+        self, own: list[int], status: Status
+    ) -> None:
+        """A budget with no usage of its own passed on the late usage of the test before."""
+        sent: list[str] = []
+
+        def spent(tokens: int, test_id: str) -> TurnRecord:
+            return TurnRecord(ts=1.0, context={"test": test_id}, usage=Usage(input_tokens=tokens))
+
+        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
+            sent.append(test_id)
+            if len(sent) > 1:
+                return Window(turns=[spent(tokens, test_id) for tokens in own])
+            return Window(), Window(turns=[spent(80, test_id)])
+
+        budget = Expect(budget=Budget(max_input_tokens=100))
+        summary = self._summary(FakeAgent(script), SAYS_OK, budget)
+
+        assert [test.status for test in summary.tests] == [Status.PASSED, status]
 
 
 class TestHello:
