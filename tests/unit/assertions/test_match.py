@@ -161,6 +161,7 @@ _PLURAL_SLIPS = [
     ("ltes", "lt"),
     ("ltees", "lte"),
     ("len_ltees", "len_lte"),
+    ("chars_ltees", "chars_lte"),
     ("contains_alls", "contains_all"),
     ("contains_alles", "contains_all"),
     ("icontain", "icontains"),
@@ -295,7 +296,7 @@ class TestValidateExpected:
             ValueError,
             match=(
                 rf"params\.order_id: unknown matcher '{key}' — highbar has no matcher by "
-                r"that name \(the matchers are all, any, contains, .*, not_matches\)\. "
+                r"that name \(the matchers are all, any, chars_lte, contains, .*, not_matches\)\. "
                 r"For a literal dict with this key, wrap it as \{equals: \{\.\.\.\}\}$"
             ),
         ):
@@ -438,7 +439,7 @@ class TestValidateExpected:
             if typed not in MATCHER_KEYS and _stem(typed) in _NEAR_MISSES
         }
         assert reached == {key for key, _ in _PLURAL_SLIPS} | {"match", "lens"}
-        assert len(reached) == 35
+        assert len(reached) == 36
 
     @pytest.mark.parametrize("key", ["not_equal", "iequal"])
     def test_i57_a_word_inside_a_matcher_name_is_still_refused(self, key: str) -> None:

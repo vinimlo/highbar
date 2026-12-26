@@ -26,7 +26,7 @@ from highbar.assertions.function_calls import (
 )
 from highbar.assertions.llm import check_llm
 from highbar.assertions.records import RecordNotObserved
-from highbar.assertions.response import truncate
+from highbar.assertions.response import no_text_to_check, truncate
 from highbar.assertions.retrieval import check_retrieval
 from highbar.domain.models import (
     BUDGET_EXCEEDED,
@@ -3210,6 +3210,13 @@ class TestRunner:
             # Its records still counted, as in any window; the reply was never seen.
             execution.passed = False
             result = replace(result, status=Status.ERROR, errors=[late_reply])
+        elif result.status is Status.PASSED:
+            no_text = no_text_to_check(response, expect)
+            if no_text is not None:
+                # Every negative holds on "": it is no proof of what the agent says (I59).
+                # No cause: the agent is up and answered.
+                execution.passed = False
+                result = replace(result, status=Status.ERROR, errors=[no_text])
         if expect.check is not None and result.status is not Status.ERROR:
             result = self._run_check(expect.check, result, execution, log, values, response)
         gone = self._look_at_agent(current=execution)

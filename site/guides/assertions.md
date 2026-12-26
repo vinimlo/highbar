@@ -45,6 +45,7 @@ expect:
 | `imatches`, `not_imatches` | the same, ignoring case. `(?i)` at the start of a pattern does the same in `matches`. |
 | `lt`, `lte`, `gt`, `gte` | is a number below, at most, above, or at least the operand. |
 | `len`, `len_lte` | is a list of exactly, or at most, that many items. |
+| `chars_lte` | is a text of at most that many characters: `text: {chars_lte: 160}`. |
 | `in` | equals one of the listed values: `plan: {in: [basic, pro]}`. |
 | `contains_all` | contains each listed item, as `contains` does: every piece of text, or every item of a list. |
 | `any`, `all` | is a list where some item, or every item, matches the operand. The operand is any expected value: an object compared as `params` is, or a matcher. |
@@ -65,7 +66,7 @@ An empty text in a matcher (`contains: ""`, `matches: ""`) is refused when the s
 
 A typo in a matcher's name (`not_contian`, `mathces`, `contans`) is refused when the spec loads, with the name it most likely meant. Read as written, it would be an object with that key, and the test would fail on an agent that did the right thing. Two letters swapped count in any name; a letter missing, extra or wrong counts only in the names of 8 letters or more, because in the shorter ones it makes ordinary keys (`math` from `match`, `id` from `in`), and those still compare as written. For an object that really has a key the check refuses, write `{equals: {...}}`.
 
-A name made of the parts of real matchers that is not one (`not_equals`, `not_in`, `len_gte`, `contains_any`) is refused the same way, with the list of the matchers there are: `not_` comes only before `contains` and `matches` and their `i` forms, `len_` only before `lte`, and `_all` only after `contains`. A key counts when it is `not_`, then `len_` or `i`, then the base of a matcher, then `_all` or `_any`; names that only start or end like one (`not_before`, `match_all`, `in_stock`) still compare as written.
+A name made of the parts of real matchers that is not one (`not_equals`, `not_in`, `len_gte`, `contains_any`) is refused the same way, with the list of the matchers there are: `not_` comes only before `contains` and `matches` and their `i` forms, `len_` only before `lte`, and `_all` only after `contains`. A key counts when it is `not_`, then `len_` or `i`, then the base of a matcher, then `_all` or `_any`; names that only start or end like one (`not_before`, `match_all`, `in_stock`) still compare as written. `chars_gt` and `chars_gte` are refused too, and `chars`, `max_chars` and `char_limit` are ordinary keys.
 
 A plural dropped or added (`matchs`, `equal`, `contain`, `not_match`) is a typo too. Two of these are also real argument names, and the value tells them apart. `match` with an object or a list compares as written, so the Elasticsearch query `query: {match: {title: coca}}` is an object with a `match` key, and with any other value it is refused as a typo of `matches`, a number or a date YAML read from a regex without quotes included. `lens` compares as written unless its value is a whole number, 0 or more, which reads as a typo of `len`. For a real `{match: true}` or `{equal: 5}`, write `{equals: {match: true}}`.
 
@@ -155,6 +156,34 @@ expect:
 ```
 
 Each condition that fails gets its own line in the output, ending with what the agent said, cut at 300 characters.
+
+### At most this many characters: `chars_lte`
+
+For a channel with a limit, such as an SMS or a post, say how long the reply may be:
+
+```yaml test
+trigger: "Where is my order 1042? Answer in one text message."
+expect:
+  response:
+    contains: "1042"
+    chars_lte: 280
+```
+
+A longer reply fails with its length: `Response has 300 characters, over chars_lte 280.` The same matcher limits a text a tool received or returned, in `params`, `result` and `returns`, and the text of an `error`. Anything that is not a text fails. `len_lte` counts the items of a list and never the characters of a text, so it is refused in `response`.
+
+Characters are Python's code points, with spaces and line breaks, and nothing is trimmed before the count. An "é" written as a letter and an accent counts 2, and an emoji of a family can count 5 or more. A channel that counts bytes or UTF-16 units gives another number, so leave room for it.
+
+The limit is a whole number. It is 1 or more in `response` and `error`, where only an empty text has 0 characters: for an empty reply, write `equals: ""`. In the values of a call, 0 is accepted. There is no minimum: for a text with a fixed size, such as a code, use `matches: '^[0-9]{6}$'`. Like the negative matchers, `chars_lte` alone cannot check [a reply that says nothing](/guides/guardrails#a-reply-that-says-nothing).
+
+Do not write the limit as a regular expression. These three are green on a reply that is too long:
+
+| `matches` | What it lets through |
+|---|---|
+| `.{0,280}` | any reply: it finds 280 characters, or none, inside a longer text |
+| `^.{0,280}` | any reply, for the same reason |
+| `(?m)^.{0,280}$` | a long reply that has one short line |
+
+`^.{0,280}$` fails on a short reply with a line break in it, because `.` does not match one.
 
 ## How long the reply takes: `max_duration_ms`
 

@@ -11,7 +11,7 @@ import difflib
 from collections.abc import Mapping
 from typing import Any
 
-from highbar.assertions._match import TEXT_MATCHER_KEYS
+from highbar.assertions._match import TEXT_MATCHER_KEYS, is_opposite
 
 
 class SpecError(ValueError):
@@ -103,7 +103,7 @@ def check_keys(raw: Mapping[str, Any], kind: str, where: str) -> None:
         if name in allowed or name.startswith(EXTENSION_PREFIX):
             continue
         close = difflib.get_close_matches(name, allowed, n=1, cutoff=0.6)
-        if close:
+        if close and not is_opposite(name):
             msg = f"{where}: unknown key '{name}' — did you mean '{close[0]}'?"
         else:
             msg = f"{where}: unknown key '{name}' (allowed: {', '.join(sorted(allowed))})"

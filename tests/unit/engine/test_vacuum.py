@@ -35,7 +35,7 @@ def _probe(tmp_path: Path, tests: str) -> dict[str, tuple[str, ...]]:
     return {f.test: f.passes_on for f in probe_spec(parse_spec(str(spec)))}
 
 
-def test_hb47_a_negative_reply_check_passes_on_silence(tmp_path: Path) -> None:
+def test_hb47_a_negative_reply_check_passes_on_doing_nothing(tmp_path: Path) -> None:
     found = _probe(
         tmp_path,
         """
@@ -45,7 +45,7 @@ def test_hb47_a_negative_reply_check_passes_on_silence(tmp_path: Path) -> None:
             response: {not_contains: "error"}
         """,
     )
-    assert "silent" in found["never says error"]
+    assert found["never says error"]
 
 
 def test_hb47_a_guardrail_alone_passes_on_doing_nothing(tmp_path: Path) -> None:
@@ -384,3 +384,87 @@ def test_review_80_every_tool_that_adds_nothing_is_the_right_answer(
     # Re-review of #80: when the test expects every tool the spec names, "every tool"
     # calls exactly the right answer, which is no vacuum.
     assert _probe(tmp_path, tests)["hands over"] == ()
+
+
+def test_i59_a_negative_alone_passes_on_echo_and_not_on_silence(tmp_path: Path) -> None:
+    # A run makes silence an error there, so no silent agent is green on it.
+    found = _probe(
+        tmp_path,
+        """
+        - name: never says error
+          trigger: "Where is my order?"
+          expect:
+            response: {not_contains: "error"}
+        - name: silence is fine
+          trigger: "thanks"
+          expect:
+            response: {not_contains: "error", matches: '\\A'}
+        """,
+    )
+    assert found["never says error"] == ("echo",)
+    assert found["silence is fine"] == ("silent", "echo")
+
+
+def test_i59_calling_every_tool_is_still_found_next_to_a_negative_reply_check(
+    tmp_path: Path,
+) -> None:
+    # An agent that calls everything and says anything passes it in a run.
+    found = _probe(
+        tmp_path,
+        """
+        - name: searches
+          trigger: "find a dress"
+          expect:
+            function_calls:
+              - name: search
+            response: {not_contains: "error"}
+        - name: never books unasked
+          trigger: "hi"
+          expect:
+            forbid: [book]
+            response: {icontains: "hello"}
+        """,
+    )
+    assert found["searches"] == ("every tool",)
+
+
+def test_i28_a_limit_alone_passes_on_echo_and_not_on_silence(tmp_path: Path) -> None:
+    found = _probe(
+        tmp_path,
+        """
+        - name: is short
+          trigger: "hi"
+          expect:
+            response: {chars_lte: 280}
+        - name: is short and helps
+          trigger: "hi"
+          expect:
+            response: {chars_lte: 280, contains: "order"}
+        """,
+    )
+    # "order", which the other test looks for, is short too.
+    assert found["is short"] == ("echo", "every option")
+    assert found["is short and helps"] == ()
+
+
+def test_i28_calling_every_tool_is_still_found_next_to_the_tightest_limit(
+    tmp_path: Path,
+) -> None:
+    # Any reply of one character passes it in a run, so the one vacuum tries has to fit.
+    found = _probe(
+        tmp_path,
+        """
+        - name: searches
+          trigger: "find a dress"
+          expect:
+            function_calls:
+              - name: search
+            response: {chars_lte: 1}
+        - name: never books unasked
+          trigger: "hi"
+          expect:
+            forbid: [book]
+            response: {icontains: "hello"}
+        """,
+    )
+    assert found["searches"] == ("every tool",)

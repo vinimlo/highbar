@@ -163,6 +163,9 @@ def _may_hold(key: str, operand: Any, actual: Any) -> bool:
             return _CONDITIONS[key](float(actual), operand)
         except ValueError:
             return False
+    if key in CHARACTER_KEYS:
+        text = _as_text(actual)
+        return text is not None and _CONDITIONS[key](text, operand)
     if key in ("equals", "in"):
         options = cast("list[Any]", operand) if key == "in" else [operand]
         return any(_may_be(option, actual, ignore_case=False, whole=True) for option in options)
@@ -265,6 +268,11 @@ def _length(holds: Callable[[Any, Any], Any]) -> Callable[[Any, Any], bool]:
     return check
 
 
+def _at_most_characters(actual: Any, operand: Any) -> bool:
+    # Texts only (I28), as `len` is for lists only. Code points, line breaks included.
+    return isinstance(actual, str) and len(actual) <= operand
+
+
 def _one_of(actual: Any, operand: Any) -> bool:
     # The same comparison as `equals`, against each listed value.
     return any(same_value(option, actual) for option in operand)
@@ -306,10 +314,12 @@ _TEXT_CONDITIONS: dict[str, Callable[[Any, Any], bool]] = {
     "imatches": _regex_positive(ignore_case=True),
     "not_matches": _regex_negative(ignore_case=False),
     "not_imatches": _regex_negative(ignore_case=True),
+    "chars_lte": _at_most_characters,
 }
 
 # Bounds on a number and on the length of a list (HB-7): "at most 3 documents", "up to
-# 6000 tokens". Only values of params and result have them; a reply and an error are text.
+# 6000 tokens". Only values of params and result have them; a reply and an error are text,
+# and `chars_lte` is their only limit.
 _CONDITIONS: dict[str, Callable[[Any, Any], bool]] = {
     **_TEXT_CONDITIONS,
     "lt": _bound(operator.lt),
@@ -333,6 +343,9 @@ TEXT_MATCHER_KEYS = frozenset(_TEXT_CONDITIONS)
 REGEX_KEYS = ("matches", "imatches", "not_matches", "not_imatches")
 NUMBER_KEYS = ("lt", "lte", "gt", "gte")
 LENGTH_KEYS = ("len", "len_lte")
+# The text matcher whose operand is a number (I28). `len` does not measure a text: a list
+# that arrived as one is the defect it is there to catch.
+CHARACTER_KEYS = ("chars_lte",)
 # Their operand is a list of values: an empty one would make a check that cannot hold
 # (`in`) or cannot fail (`contains_all`).
 LIST_OPERAND_KEYS = ("in", "contains_all")
@@ -344,7 +357,7 @@ NEGATIVE_KEYS = (*ONE_VALUE_NEGATIVES, "not_matches", "not_imatches")
 ITEM_KEYS = ("any", "all")
 
 
-def _is_length(value: Any) -> bool:
+def is_length(value: Any) -> bool:
     """Whether a value can be the operand of a length matcher: a whole number, 0 or more."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
@@ -381,6 +394,16 @@ _LONG_MATCHER_KEYS = sorted(key for key in MATCHER_KEYS if len(key) > 3)
 # `contains` or the `not_` names. Two letters swapped make no word, and count in all.
 _ONE_LETTER_FROM = 8
 
+# A minimum there is no matcher for (I28).
+_CHARACTER_MINIMUMS = ("chars_gt", "chars_gte")
+# Close to `chars_lte` in letters and the opposite of it: never a "did you mean".
+_OPPOSITES = frozenset({*_CHARACTER_MINIMUMS, "chars_min", "not_chars_lte"})
+
+
+def is_opposite(key: str) -> bool:
+    """Whether the closest matcher to ``key`` would check the opposite of what it says."""
+    return key.lower().replace("-", "_") in _OPPOSITES
+
 
 def _one_edit(typed: str, name: str) -> bool:
     """Two letters swapped; one missing, extra or wrong only in a long name."""
@@ -403,6 +426,8 @@ def _one_edit(typed: str, name: str) -> bool:
 
 def _intended_matcher(key: str) -> str | None:
     """The matcher a key that is not one was most likely meant to be, if any."""
+    if is_opposite(key):
+        return None
     stem = _stem(key)
     if stem in _NEAR_MISSES:
         return _NEAR_MISSES[stem]
@@ -445,7 +470,7 @@ def _is_base(rest: str) -> bool:
     for suffix in _SUFFIXES:
         if rest.endswith(suffix) and rest[: -len(suffix)] in _BASES:
             return True
-    return rest in _FINAL_BASES
+    return rest in _FINAL_BASES or rest in _CHARACTER_MINIMUMS
 
 
 def _built_like_a_matcher(key: str) -> bool:
@@ -468,7 +493,7 @@ def _is_a_word(key: str, value: Any) -> bool:
     """
     if key == "match":
         return isinstance(value, (dict, list))
-    return key == "lens" and not _is_length(value)
+    return key == "lens" and not is_length(value)
 
 
 def validate_expected(expected: Any, where: str) -> None:
@@ -518,7 +543,7 @@ def validate_expected(expected: Any, where: str) -> None:
         return
 
     # A matcher. The operand of `equals` is a literal and is deliberately not inspected.
-    for key in TEXT_MATCHER_KEYS - {"equals"}:
+    for key in TEXT_MATCHER_KEYS - {"equals", *CHARACTER_KEYS}:
         if mapping.get(key) == "":
             # "" is in every text and an empty pattern matches every text: a positive check
             # that cannot fail, or a negative one that cannot pass, as `response` refuses.
@@ -566,11 +591,11 @@ def validate_expected(expected: Any, where: str) -> None:
             msg = f"{where}: '{key}' needs a finite number, got {bound!r}"
             raise ValueError(msg)
 
-    for key in LENGTH_KEYS:
+    for key in (*LENGTH_KEYS, *CHARACTER_KEYS):
         if key not in mapping:
             continue
         size = mapping[key]
-        if not _is_length(size):
+        if not is_length(size):
             msg = f"{where}: '{key}' needs a whole number, 0 or more, got {size!r}"
             raise ValueError(msg)
 

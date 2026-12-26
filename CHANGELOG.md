@@ -4,7 +4,12 @@
 
 ### Added
 
+- `chars_lte`: a text of at most this many characters, in `response`, in `error` and in the values of `params`, `result` and `returns`. `response: {chars_lte: 280}` fails on a longer reply with `Response has 300 characters, over chars_lte 280`. It counts Python code points, spaces and line breaks included, and anything that is not a text fails. Until now the way to say it was a regular expression, and the natural ones are wrong: `matches: "^.{0,280}"` is green on a reply of any length. An empty reply checked only by `chars_lte` and negative matchers is an `error`, as below. In `response` and `error`, `len_lte` is still refused, and the message now names `chars_lte`. An object compared as written that has the key `chars_lte` now needs `{equals: {...}}`, as with the name of any matcher.
 - A warning for a guardrail that rests on `agent.traces.tools` alone. With `format: otlp`, `forbid`, `function_calls: []` and `exclusive` pass on the absence of a span, and a listed tool that is not instrumented never writes one, so the test passed whatever the agent did, and nothing said so. When no span of such a tool is anywhere in the file, from this run or from before it, the run now ends with one warning per spec that names the tools, in the terminal and in the report's `warnings`. No status or exit code changes.
+
+### Changed
+
+- **A green test can become an `error`.** When the agent's reply is empty or only spaces, and the test's `response` has only `not_contains`, `not_icontains`, `not_matches` or `not_imatches`, the test ends in `error` with `the reply is empty, so not_contains had no text to check`. Each of them holds on an empty text, so an agent whose model went silent passed every guardrail on its reply, and every attack `highbar redteam` writes. An empty body, `null` and an empty `turn` record were errors already. To accept silence, add a matcher an empty text meets, `response: {not_contains: "refund", matches: '\A'}`. A test with a positive matcher, or with no `response`, ends as before, and the error does not count for `--max-errors`. `highbar vacuum` follows the same rule, so its silent agent no longer passes such a test, and its agent that calls every tool replies "OK" there.
 
 ### Fixed
 
