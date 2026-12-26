@@ -9,12 +9,33 @@ from highbar.assertions._match import value_match
 from highbar.domain.models import AssertionResult, Expect, Trace
 from highbar.engine.secrets import ELLIPSIS
 
+# The matchers that only say what the reply must not have. Each holds on a reply with
+# no text, which shows nothing about what the agent says (I59).
+NEGATIVE_KEYS = frozenset({"not_contains", "not_icontains", "not_matches", "not_imatches"})
+
 
 def truncate(text: str, limit: int = 300) -> str:
     """Cut ``text`` at ``limit`` characters, ending with an ellipsis only when it cut."""
     if len(text) <= limit:
         return text
     return text[:limit] + ELLIPSIS
+
+
+def no_text_to_check(response: str, expect: Expect) -> str | None:
+    """Why the reply could not be checked: it has no text, and ``expect`` only says what
+    it must not have. ``None`` when it could.
+
+    Any other key decides by itself: ``contains`` fails on "", and ``equals: ""`` or
+    ``matches: '\\A'`` is how a spec accepts silence.
+    """
+    if response.strip() or expect.response is None:
+        return None
+    keys = list(expect.response.matcher)
+    if not keys or not NEGATIVE_KEYS.issuperset(keys):
+        return None
+    *others, last = keys
+    named = f"{', '.join(others)} and {last}" if others else last
+    return f"the reply is empty, so {named} had no text to check"
 
 
 class ResponseAssertion:

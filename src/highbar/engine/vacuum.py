@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
 from highbar.assertions.function_calls import FunctionCallsAssertion
-from highbar.assertions.response import ResponseAssertion
+from highbar.assertions.response import ResponseAssertion, no_text_to_check
 from highbar.domain.models import Expect, Spec, Test, Trace, Turn
 
 # Response matchers whose text operand a reply could hold word for word.
@@ -77,7 +77,9 @@ def _agents(tools: tuple[str, ...], every_text: list[str], test: Test) -> dict[s
     # Calling exactly the tools the test expects is its right answer, not a vacuum
     # (re-review of #80): "every tool" counts only when it calls more in some turn.
     if any(len(_every_tool(tools, turn)) > len(_expected(turn)) for turn in _turns(test)):
-        agents["every tool"] = lambda turn: _Doing(reply="", calls=_every_tool(tools, turn))
+        agents["every tool"] = lambda turn: _Doing(
+            reply=_least_reply(turn.expect), calls=_every_tool(tools, turn)
+        )
     # "every option" names each text the spec looks for, this test's among them. It
     # says something only when it also names one this test does not ask for: alone,
     # the test's own text is just the right answer (review of #76).
@@ -94,6 +96,8 @@ def _passes(test: Test, agent: TrivialAgent) -> bool:
 
 
 def _holds(expect: Expect, doing: _Doing) -> bool:
+    if no_text_to_check(doing.reply, expect) is not None:
+        return False  # a run makes it an error, not a pass (I59)
     calls = [
         Trace(fn=name, args={}, result=None, started_at=n, ended_at=n + 0.5)
         for n, name in enumerate(doing.calls)
@@ -104,6 +108,12 @@ def _holds(expect: Expect, doing: _Doing) -> bool:
         for assertion in (FunctionCallsAssertion(), ResponseAssertion())
         for result in assertion.evaluate(calls, doing.reply, expect)
     )
+
+
+def _least_reply(expect: Expect) -> str:
+    """Nothing, or a word where a run could not check nothing (I59): what "every tool"
+    shows is about the calls, and any reply at all would leave it to them."""
+    return "" if no_text_to_check("", expect) is None else "OK"
 
 
 def _beyond_trivial(test: Test) -> str | None:

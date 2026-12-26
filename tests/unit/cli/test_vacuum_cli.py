@@ -49,7 +49,7 @@ def test_hb47_a_vacuous_test_is_named_with_who_passes_it_and_exits_1(tmp_path: P
     result = runner.invoke(app, ["vacuum", str(_spec(tmp_path, STRONG + WEAK))])
     assert result.exit_code == 1, result.output
     assert "never says error" in result.output
-    assert "passes on: silent" in result.output
+    assert "passes on: echo" in result.output
     assert "1 vacuous of 2" in result.output
 
 

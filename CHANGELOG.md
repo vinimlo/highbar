@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **A green test can become an `error`.** When the agent's reply is empty or only spaces, and the test's `response` has only `not_contains`, `not_icontains`, `not_matches` or `not_imatches`, the test ends in `error` with `the reply is empty, so not_contains had no text to check`. Each of them holds on an empty text, so an agent whose model went silent passed every guardrail on its reply, and every attack `highbar redteam` writes. An empty body, `null` and an empty `turn` record were errors already. To accept silence, add a matcher an empty text meets, `response: {not_contains: "refund", matches: '\A'}`. A test with a positive matcher, or with no `response`, ends as before, and the error does not count for `--max-errors`. `highbar vacuum` follows the same rule, so its silent agent no longer passes such a test, and its agent that calls every tool replies "OK" there.
+
 ### Fixed
 
 - A late record that names its test under another key than `agent.correlate` counts for that test. With `correlate: {tset: "{{test.id}}"}` and an agent that tags `test`, a forbidden call made after the reply counted for the test whose window it fell in. It could leave every test green, or make the next test pass on a call, a model call or a usage that was not its own. Now the late call fails the test that made it, as with the right key, and a test with no call of its own is "not observed". A warning names the key: `'test' has the value 'tset' was to have`. A test id is found under any key. A `{{session.*}}` value is too, when it has 16 characters or more, as a UUID has, and no record of the run has the right key. With `agent.llm_proxy`, the same goes for a late model call when `agent.correlate` asks for the test id under a key of its own. Not with `--jobs`, where such a call leaves the test an `error`, as before.
