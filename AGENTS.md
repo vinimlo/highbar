@@ -6,7 +6,7 @@ highbar runs evals for AI agents that behave like tests. A YAML spec says what t
 
 ## Stack
 
-Python ≥ 3.11, uv, typer + rich (CLI), httpx, pyyaml, pytest, ruff, pyright (strict on `src`). The SDK (`import highbar`, `highbar.sdk`, `highbar.asgi`) loads only the standard library, so it can live in an agent's production image.
+Python ≥ 3.11, uv, typer + rich (CLI), httpx, pyyaml, jsonschema, pytest, ruff, pyright (strict on `src`). The SDK (`import highbar`, `highbar.sdk`, `highbar.asgi`) loads only the standard library, so it can live in an agent's production image.
 
 ## Commands
 
@@ -57,7 +57,7 @@ src/highbar/
 │   ├── session.py                # session hooks (commands or Python)
 │   └── secrets.py                # ${VAR} values masked in every message
 ├── adapters/              # subprocess_adapter.py, attached.py, http_client.py, file_collector.py, ports.py
-├── assertions/            # function_calls.py, response.py, _match.py
+├── assertions/            # function_calls.py, response.py, _match.py, schema.py (JSON Schema)
 ├── variations/            # LLM paraphrases of a trigger, cached in a committed JSON file
 ├── redteam.py             # highbar redteam: a spec of attacks, judged by a split code word
 ├── reporters/             # terminal.py, json_report.py, report.schema.json

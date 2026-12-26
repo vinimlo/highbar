@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import operator
 import re
@@ -10,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
 from highbar._narrow import as_dict, as_list
+from highbar.assertions.schema import SCHEMA_KEY, misfit, parse_json, read_schema
 
 
 def subset_match(expected: dict[str, Any] | None, actual: Any) -> bool:
@@ -108,6 +110,16 @@ def _same_but_for_type(a: Any, b: Any) -> bool:
         return False
 
 
+def _in_another_type(value: Any) -> list[Any]:
+    """What a text may write (`"42"`, 42), or the text that writes a scalar."""
+    if isinstance(value, str):
+        try:
+            return [parse_json(value)]
+        except ValueError:
+            return []
+    return [] if isinstance(value, (dict, list, tuple)) else [json.dumps(value)]
+
+
 def _may_be(operand: Any, item: Any, *, ignore_case: bool, whole: bool) -> bool:
     """The item is not the operand, and no evidence that the operand is absent either.
 
@@ -166,6 +178,8 @@ def _may_hold(key: str, operand: Any, actual: Any) -> bool:
     if key in CHARACTER_KEYS:
         text = _as_text(actual)
         return text is not None and _CONDITIONS[key](text, operand)
+    if key == SCHEMA_KEY:
+        return any(misfit(operand, other) is None for other in _in_another_type(actual))
     if key in ("equals", "in"):
         options = cast("list[Any]", operand) if key == "in" else [operand]
         return any(_may_be(option, actual, ignore_case=False, whole=True) for option in options)
@@ -334,11 +348,15 @@ _CONDITIONS: dict[str, Callable[[Any, Any], bool]] = {
     "contains_all": _contains_all,
     "any": _any_item,
     "all": _every_item,
+    # The value itself: an object that arrived as a text does not fit `type: object`.
+    SCHEMA_KEY: lambda actual, operand: misfit(operand, actual) is None,
 }
 
 MATCHER_KEYS = frozenset(_CONDITIONS)
 # What `response` and `error` accept: the matchers that read text.
 TEXT_MATCHER_KEYS = frozenset(_TEXT_CONDITIONS)
+# `response` also takes a schema (I29), and reads the reply as JSON for it.
+RESPONSE_KEYS = TEXT_MATCHER_KEYS | {SCHEMA_KEY}
 # Their operand is a regex, so a spec has to find out it is broken before a run does.
 REGEX_KEYS = ("matches", "imatches", "not_matches", "not_imatches")
 NUMBER_KEYS = ("lt", "lte", "gt", "gte")
@@ -385,6 +403,9 @@ def _stem(key: str) -> str:
 # so without this check it would silently be compared as a literal.
 _NEAR_MISSES = {_stem(key): key for key in MATCHER_KEYS}
 
+# The likeliest slip of `matches_schema` is two letters away from it (I29).
+_SCHEMA_SLIP = "match_schema"
+
 # The names a typo is checked against (I27). The short ones (in, lt, gt, lte, gte, len,
 # any, all) are left out: one letter from them are ordinary argument names (id, min, many).
 _LONG_MATCHER_KEYS = sorted(key for key in MATCHER_KEYS if len(key) > 3)
@@ -396,8 +417,11 @@ _ONE_LETTER_FROM = 8
 
 # A minimum there is no matcher for (I28).
 _CHARACTER_MINIMUMS = ("chars_gt", "chars_gte")
-# Close to `chars_lte` in letters and the opposite of it: never a "did you mean".
-_OPPOSITES = frozenset({*_CHARACTER_MINIMUMS, "chars_min", "not_chars_lte"})
+# Close to `chars_lte` or `matches_schema` in letters and the opposite of it: never a "did
+# you mean".
+_OPPOSITES = frozenset(
+    {*_CHARACTER_MINIMUMS, "chars_min", "not_chars_lte", "not_matches_schema", "not_match_schema"}
+)
 
 
 def is_opposite(key: str) -> bool:
@@ -431,6 +455,8 @@ def _intended_matcher(key: str) -> str | None:
     stem = _stem(key)
     if stem in _NEAR_MISSES:
         return _NEAR_MISSES[stem]
+    if stem == _SCHEMA_SLIP:
+        return SCHEMA_KEY
     # A typo the folding misses, `not_contian` or `mathces`, compared as typed and as a
     # stem, so a plural on top of it (`contians`) is still one letter off.
     typed = key.lower().replace("-", "_")
@@ -463,7 +489,7 @@ def _strip_affixes(name: str) -> str:
 _BASES = frozenset(_strip_affixes(key) for key in MATCHER_KEYS)
 # A dropped plural (`not_equal`) counts only at the end of a key: `match_all` is an
 # Elasticsearch query, not `matches_all`.
-_FINAL_BASES = _BASES | {_stem(base) for base in _BASES}
+_FINAL_BASES = _BASES | {_stem(base) for base in _BASES} | {_SCHEMA_SLIP}
 
 
 def _is_base(rest: str) -> bool:
@@ -616,3 +642,24 @@ def validate_expected(expected: Any, where: str) -> None:
             msg = f"{where}: '{key}' needs something to match in each item, got {{}}"
             raise ValueError(msg)
         validate_expected(mapping[key], f"{where}.{key}")
+
+
+def read_schemas(expected: Any, where: str) -> Any:
+    """``expected`` with the schema of each `matches_schema` read, and refused if it is bad.
+
+    It goes where ``validate_expected`` finds a matcher, and is called after it. What the
+    test keeps is the schema and not its path: a file that changes gives another
+    ``definition_sha256``, and no check changes during a run.
+    """
+    mapping = as_dict(expected)
+    if mapping is None:
+        return expected
+    if not _is_matcher(mapping):
+        return {key: read_schemas(value, f"{where}.{key}") for key, value in mapping.items()}
+    read = dict(mapping)
+    for key, operand in mapping.items():
+        if key == SCHEMA_KEY:
+            read[key] = read_schema(operand, f"{where}.{key}")
+        elif key in ITEM_KEYS or key in ONE_VALUE_NEGATIVES:
+            read[key] = read_schemas(operand, f"{where}.{key}")
+    return read

@@ -191,6 +191,7 @@ Used in `response`, in values of `params` and `result`, and in `error`:
 | `lt` / `lte` / `gt` / `gte` | A number below, at most, above, or at least the operand, which must be a finite number. Only in `params` and `result`. |
 | `len` / `len_lte` | A list of exactly, or at most, this many items (a whole number, 0 or more). Only in `params` and `result`. |
 | `chars_lte` | A text of at most this many characters: Python code points, spaces and line breaks included. A whole number, 0 or more, and 1 or more in `response` and `error`. Not in `llm.model`. See [at most this many characters](/guides/assertions#at-most-this-many-characters-chars-lte). |
+| `matches_schema` | Fits a JSON Schema, draft 2020-12: an object, or the path of a `.json` file, relative to where highbar runs. In `response`, the whole reply is read as JSON. In the values of `params` and `result` and in `returns`, the value is checked as it is. Not in `error` nor `llm.model`. A schema that a wrong value could fit is refused. See [a reply in JSON](/guides/assertions#a-reply-in-json-matches-schema). |
 | `in` | Equal to one of the listed values (a list with at least one). Only in `params` and `result`. |
 | `contains_all` | Contains each listed item, as `contains` does (a list with at least one). Only in `params` and `result`. |
 | `any` / `all` | A list where some item, or every item, matches the operand, which is any expected value. `all` fails on an empty list. Only in `params` and `result`. |

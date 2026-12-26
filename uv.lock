@@ -103,7 +103,9 @@ version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
+    { name = "jsonschema" },
     { name = "pyyaml" },
+    { name = "referencing" },
     { name = "rich" },
     { name = "typer" },
 ]
@@ -117,7 +119,6 @@ quickstart = [
 [package.dev-dependencies]
 dev = [
     { name = "fastapi" },
-    { name = "jsonschema" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-timeout" },
@@ -129,7 +130,9 @@ dev = [
 requires-dist = [
     { name = "fastapi", marker = "extra == 'quickstart'", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "jsonschema", specifier = ">=4.18" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "referencing", specifier = ">=0.28.4" },
     { name = "rich", specifier = ">=13.0" },
     { name = "typer", specifier = ">=0.12" },
     { name = "uvicorn", marker = "extra == 'quickstart'", specifier = ">=0.30" },
@@ -139,7 +142,6 @@ provides-extras = ["sdk", "quickstart"]
 [package.metadata.requires-dev]
 dev = [
     { name = "fastapi", specifier = ">=0.135.1" },
-    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "pyright", specifier = ">=1.1.408" },
     { name = "pytest", specifier = ">=9.0.2" },
     { name = "pytest-timeout", specifier = ">=2.4.0" },

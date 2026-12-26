@@ -46,6 +46,7 @@ expect:
 | `lt`, `lte`, `gt`, `gte` | is a number below, at most, above, or at least the operand. |
 | `len`, `len_lte` | is a list of exactly, or at most, that many items. |
 | `chars_lte` | is a text of at most that many characters: `text: {chars_lte: 160}`. |
+| `matches_schema` | fits a JSON Schema, written there or in a `.json` file: see [a reply in JSON](#a-reply-in-json-matches-schema). |
 | `in` | equals one of the listed values: `plan: {in: [basic, pro]}`. |
 | `contains_all` | contains each listed item, as `contains` does: every piece of text, or every item of a list. |
 | `any`, `all` | is a list where some item, or every item, matches the operand. The operand is any expected value: an object compared as `params` is, or a matcher. |
@@ -184,6 +185,67 @@ Do not write the limit as a regular expression. These three are green on a reply
 | `(?m)^.{0,280}$` | a long reply that has one short line |
 
 `^.{0,280}$` fails on a short reply with a line break in it, because `.` does not match one.
+
+### A reply in JSON: `matches_schema`
+
+For an agent that answers in JSON, give the [JSON Schema](https://json-schema.org/) the answer has to fit:
+
+```yaml test
+trigger: "Extract the order from this email: 2 units of A-7, order 1042."
+expect:
+  response:
+    matches_schema:
+      type: object
+      required: [id, items]
+      properties:
+        id: {type: integer}
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [sku, quantity]
+            properties:
+              sku: {type: string}
+              quantity: {type: integer, minimum: 1}
+```
+
+`contains: '"quantity"'` is green when the quantity is `"two"`, and when an item has none. The schema fails, and says where: `Response does not fit the schema at items[0].quantity: 'two' is not of type 'integer' (and 1 more).`
+
+The schema can also be in a file: `matches_schema: schemas/order.json`. The path ends in `.json`, and a relative one starts in the folder highbar runs in, as `agent.traces` does. The file is read once, when the spec loads. Its content is part of what the test measures, so `highbar compare` does not put together two rounds with different schemas.
+
+The whole reply is read as JSON. An empty reply, a sentence before the JSON, or JSON inside a Markdown fence fails with `Response is not JSON`, and so do `NaN` and `Infinity`. When the agent's HTTP body holds the object itself, and not a text with it, as in `{"response": {"id": 1042}}`, set `agent.response` to its path (`response`).
+
+In the values of `params` and `result`, and in `returns`, the value is checked as the tool got it or returned it, and a text that holds JSON is a text:
+
+```yaml test
+trigger: "Which orders are open?"
+expect:
+  function_calls:
+    - name: search_orders
+      params:
+        filter:
+          matches_schema:
+            type: object
+            required: [status]
+            properties:
+              status: {enum: [open, shipped]}
+            additionalProperties: false
+```
+
+JSON Schema itself lets through what its author did not mean: a keyword with a typo is skipped, and `{minimum: 18}` holds on the text `"12"`. So highbar refuses such a schema when the spec loads, with exit code 2, and says what to write. It may refuse one that other tools take:
+
+| Refused | Because |
+|---|---|
+| a keyword that is not in draft 2020-12, such as `requred`, `definitions` or `nullable` | it would be skipped. A key of your own starts with `x-`. |
+| a schema that checks nothing, such as `{}` or a `title` alone | every value fits it |
+| `required`, `properties` or `minProperties` without `type: object`, `items` or `minItems` without `type: array`, `minimum` without `type: number` or `integer`, `pattern` or `maxLength` without `type: string`, and the other keywords that read one type | they hold on a value of any other type. Inside `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else` and `dependentSchemas`, the type of the schema around them counts. |
+| `then` or `else` without `if`, `if` without either, `minContains` or `maxContains` without `contains` | they do nothing alone |
+| a `format` that is not checked, such as `date-time` | any text would fit. The message lists the ones that are: `date`, `email`, `ipv4`, `ipv6`, `regex`, `uuid` and a few more. |
+| a `$ref` that leaves the schema, or that leads to nothing | highbar fetches nothing. Put the part in `$defs`. |
+| a `$schema` of another draft | the same keyword can mean something else there |
+
+`contentEncoding`, `contentMediaType` and `contentSchema` are notes in this draft: they check nothing.
 
 ## How long the reply takes: `max_duration_ms`
 
