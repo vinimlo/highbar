@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+Some specs that 0.3.x loaded need a change, and some tests that passed can now fail or end in `error`: see "Upgrading from 0.3.x" below. `highbar validate` names the first value to change in each spec.
 
 ### Added
 
@@ -25,6 +27,20 @@
 - `not_contains` and `not_icontains` with a list, such as `text: {not_contains: [refund, delete]}`, are refused when the spec loads, in a value of `params`, `result` or `returns`. The check read as "none of these", but it looked for the whole list as one value, so it was green on a text that said both, and on a list that held one of them. For none of several texts, write `not_matches: "refund|delete"`. An object made only of matcher names (`not_contains: {contains: refund}`) is refused for the same reason. So is one with a field named like a matcher, such as `not_contains: {in: cart, id: 1}`, even if its test was right: `{equals: {in: cart, id: 1}}` compares it whole, as before. To look for a list in a list of lists, write `not_contains: {equals: [1, 2]}`.
 - `contains`, `icontains`, `not_contains` and `not_icontains` with `null` or an object no longer hold on a text. The operand was compared as its Python form, so `not_contains:` with nothing after the colon looked for "None" and was green on almost any text and any list. With nothing after the colon it is refused now; `not_contains: null`, written out, says that a list holds no null.
 - A key that is not text inside `params`, `result` or `returns`, like `1` or `on` without quotes, is refused when the spec loads: `the key 1 is not text (quote it)`. It matched no call, so the test always failed, and was green for that alone with `expect_status: failed`.
+
+### Upgrading from 0.3.x
+
+- A test whose `response` has only `not_contains`, `not_icontains`, `not_matches` or `not_imatches` is now an `error` when the reply is empty or only spaces. It used to pass, because there was nothing to find in it. The tests `highbar redteam` writes are like that. If saying nothing is a right answer for the test, say so next to the negative: `matches: '\A'`.
+- `chars_lte` is now a matcher. If an object your tool takes or returns has a key with that name, wrap the object to compare it as it is: `{equals: {chars_lte: 280}}`. An argument of the tool named `chars_lte` needs no change.
+- A key that is not text is refused when the spec loads, in `agent.correlate`, `params`, `result` and `returns`. Quote it: `correlate: {"1": "{{test.id}}"}`. It used to load and match nothing.
+- A late record that has a test's id under another key than `agent.correlate` names counts for that test, as with the right key, and not for the one whose window it landed in. So does one with a `{{session.*}}` value of 16 characters or more, while no record of the run has its right key. A test that was green can fail for a late call of its own, or no longer pass on the call of another. A warning names the key to correct. With `--jobs` nothing changes.
+- `not_contains` and `not_icontains` with a list, or with an object that has a key named like a matcher, are refused in `params`, `result` and `returns`. For none of several texts write `not_matches: "refund|delete"`, inside `all` for the items of a list. To look for the list or the object as one item, write `{equals: ...}`.
+- `contains`, `icontains`, `not_contains` and `not_icontains` with `null` or an object fail on a text. They used to look for its Python form in it.
+- `not_contains` and `not_icontains` fail on a value that says the same in another type (`42` and `"42"`), alone or in a list, and on a list with an object that has every field asked for. For an object with those fields and no other, write `not_contains: {equals: {id: 1}}`.
+- A value YAML changes (`10.00`, `12:30`, `0123`, `1_000`, `no`) is refused in `contains`, `icontains`, their `not_` forms and `contains_all`, inside a `function_calls` entry. Quote it for the text. `contains: 10.50` needs the quotes even if its test was right.
+- A date without quotes is text. An expected date can match now, and a guardrail on one can fail.
+- `not_contains` and `not_icontains` with nothing after the colon are refused in `params`, `result` and `returns`. So is a negative matcher on a block of text (`>`, `|`) that ends in a line break, there, in `response` and in `llm.model`: write `>-` or `|-`.
+- The report has a new field, `untagged_totals`, in the run and in each spec. `schema_version` is still 1. The message of a run `--max-cost` stopped says `of it in records that count for no test`, where it said `of it with no test context`. A script should read `stopped.reason`.
 
 ## 0.3.0
 
