@@ -13,11 +13,11 @@ highbar run
 
 To use another provider or a local server, also set `OPENAI_BASE_URL`. With [Ollama](https://ollama.com), for example: `OPENAI_BASE_URL=http://localhost:11434/v1`, any `OPENAI_API_KEY`, and a model that supports tool calls as `MODEL`.
 
-This is a run against a model served through Ollama's OpenAI-compatible API:
+This is a run recorded with highbar 0.1.0, against a model served through Ollama's OpenAI-compatible API:
 
 ```text
 
-  Highbar v0.4.0
+  Highbar v0.1.0
   Running specs/openai-agent.highbar.yaml
 
   Orders
