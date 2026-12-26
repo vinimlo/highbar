@@ -387,6 +387,9 @@ def test_a_number_with_no_plain_writing_is_not_suggested(tmp_path: Path, typed: 
 
     assert f'quote it ("{typed}") for the text' in str(raised.value)
     assert "or write" not in str(raised.value)
+    # The quotes never match a number, so a list of numbers was left with no way to be checked.
+    assert str(raised.value).endswith(f", or use any: {typed} for the number in a list")
+    _load(tmp_path, f"{{name: send, params: {{x: {{any: {typed}}}}}}}")
 
 
 @pytest.mark.parametrize(
