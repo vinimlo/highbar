@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A `${VAR}` secret that an agent says back inside JSON is masked. Only the value as it is, URL-quoted or in Python's `repr` was known, so one with a double quote, a backslash or an accent was printed when the reply, or a text in a tool's arguments, was JSON: `Got: '{"id": "pa\\"ss-w\\u00f6rd-0123"}'`, in the terminal and in the reports. So was a `/` written `\/`, as PHP does, and any character written `\uXXXX`. A value cut at the end of a message is masked in these forms too. It is so since 0.1.0. A token made only of letters, digits, `-`, `_`, `+` and `=` leaked only from an encoder that escapes those.
+
 ## 0.3.0
 
 Some specs that 0.2.x loaded need a change: see "Upgrading from 0.2.x" below.
