@@ -189,7 +189,7 @@ Which turns are counted follows the results: a turn that ran is counted whether 
 
 An agent highbar started can spend outside the turns of the tests. `untagged_totals`, on the run and on each spec, adds up the usage of these records:
 
-- A record with no test context, read next to records that have one, as from an `hb.turn()` in a thread that lost it.
+- A record with no test context, read next to records that have one, as from an `hb.turn()` in a thread that lost it. With [`--jobs`](/reference/cli#jobs) above 1, any record with no test context.
 - A record whose context names a test the run does not have, as from an agent that also works under another conversation id.
 - A record of a test that sent no message, because its [session](/guides/attach-mode#a-session-per-test) `setup` failed after making the agent spend.
 
