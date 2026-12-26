@@ -323,6 +323,8 @@ def _check_typed(loader: _StrictLoader, matcher: str, node: yaml.Node) -> None:
     if cast("Any", loader).resolve(yaml.ScalarNode, read, (True, False)) == node.tag:
         # Not for 1e-05, how Python writes 0.00001: YAML reads it as a text.
         message += f", or write {read} for the {'boolean' if isinstance(value, bool) else 'number'}"
+    elif matcher == "contains":
+        message += f", or use any: {node.value} for the number in a list"
     raise SpecError(message)
 
 

@@ -511,6 +511,31 @@ class TestAKeyNoRecordHas:
 
         assert [result.status for _, result in results] == [Status.PASSED, Status.ERROR]
 
+    def test_the_right_test_key_does_not_hide_a_conversation_under_another(self) -> None:
+        """Only a record with `conversation_id` says that the agent writes that key. One with
+        `test` does not, and the call was dropped with both tests green and no warning."""
+        conversations = iter(("c" * 32, "d" * 32))
+        tags: list[dict[str, str]] = []
+
+        def script(message: str, test_id: str) -> Window:
+            tags.append({"test": test_id, "conv": next(conversations)})
+            late = [_tool("refund", **tags[0])] if len(tags) == 2 else []
+            return Window(turns=[_turn(**tags[-1])], tools=late)
+
+        _, _, reporter = _run(
+            [Case(trigger="a", expect=e) for e in (self.FORBIDS, SAYS_OK)],
+            FakeAgent(script),
+            correlate={"test": "{{test.id}}", "conversation_id": "{{session.id}}"},
+            session=_Sessions({"id": "c" * 32}, {"id": "d" * 32}),
+        )
+
+        summary = _summary(reporter)
+        assert [t.status for t in summary.tests] == [Status.FAILED, Status.PASSED]
+        warning, late = _warnings(reporter)
+        assert "a late record carries no conversation_id, and" in warning
+        assert "'conv' has the value 'conversation_id' was to have" in warning
+        assert "refund was recorded after the test's window closed" in late
+
     def test_a_value_every_test_has_says_nothing(self) -> None:
         """`{{run.id}}` and a constant are of no test, however long."""
         agent = FakeAgent(lambda message, test_id: Window(tools=[_tool("refund", at="r" * 32)]))
