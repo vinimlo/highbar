@@ -119,6 +119,21 @@ class TestRefusedAtLoad:
     def test_i29_a_schema_that_checks_nothing(self, schema: Any) -> None:
         assert "checks nothing" in _refusal(schema)
 
+    @pytest.mark.parametrize("without", ["", "integer"], ids=["all", "number covers integer"])
+    def test_i29_every_type_there_is_checks_nothing(self, without: str) -> None:
+        every = ["array", "boolean", "integer", "null", "number", "object", "string"]
+        types = [name for name in every if name != without]
+
+        assert "checks nothing" in _refusal({"type": types})
+        # One type less, or a keyword next to them, is a check.
+        assert read_schema({"type": types[1:]}, "w") == {"type": types[1:]}
+        assert read_schema({"type": types, "required": ["id"]}, "w")["type"] == types
+
+    def test_i29_a_choice_of_one_schema_that_checks_nothing(self) -> None:
+        assert "checks nothing" in _refusal({"oneOf": [{}]})
+        # With another next to it, what fits both is refused.
+        assert misfit(read_schema({"oneOf": [{}, {"type": "string"}]}, "w"), "a") is not None
+
     @pytest.mark.parametrize(
         ("keyword", "value", "type_"),
         [

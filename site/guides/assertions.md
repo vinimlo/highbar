@@ -212,6 +212,8 @@ expect:
 
 `contains: '"quantity"'` is green when the quantity is `"two"`, and when an item has none. The schema fails, and says where: `Response does not fit the schema at items[0].quantity: 'two' is not of type 'integer' (and 1 more).`
 
+A field that is not in `required` may be missing. `{type: object, properties: {id: {type: integer}}}` is green on `{}`, and on `{"idd": "x"}`. Put a field that has to come in `required`, and add `additionalProperties: false` to refuse a name the schema does not have.
+
 The schema can also be in a file: `matches_schema: schemas/order.json`. The path ends in `.json`, and a relative one starts in the folder highbar runs in, as `agent.traces` does. The file is read once, when the spec loads. Its content is part of what the test measures, so `highbar compare` does not put together two rounds with different schemas.
 
 The whole reply is read as JSON. An empty reply, a sentence before the JSON, or JSON inside a Markdown fence fails with `Response is not JSON`, and so do `NaN` and `Infinity`. When the agent's HTTP body holds the object itself, and not a text with it, as in `{"response": {"id": 1042}}`, set `agent.response` to its path (`response`).

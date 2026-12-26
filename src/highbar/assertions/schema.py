@@ -3,7 +3,8 @@
 The draft lets a schema hold on what its author did not mean: an unknown keyword is
 skipped, `required` holds on any value that is not an object, and an unknown `format`
 holds on everything. Each of those is a green that verified nothing, so a schema is
-refused when the spec loads unless every keyword in it can fail.
+refused when the spec loads if the draft would skip a keyword in it, if a keyword reads a
+type the schema does not ask for, or if no value could fail the whole.
 
 jsonschema is imported by the functions here, and only a spec that uses the matcher
 calls them.
@@ -184,7 +185,8 @@ def _read_file(path: str, place: str) -> Any:
 
 
 class _Reader:
-    """Checks that every keyword of a schema can fail."""
+    """Refuses a schema with a keyword that is skipped or reads another type, and one that
+    no value could fail."""
 
     def __init__(self, place: str, *, inline: bool) -> None:
         self._place = place
@@ -323,7 +325,8 @@ class _Reader:
             raise self._refused(path, f"$ref '{ref}' points to nothing in the schema") from None
 
     def _holds_on_all(self, schema: Any, resolver: Any) -> bool:
-        """Whether no value could fail the schema: `{}`, a title alone, `anyOf` with a `{}`."""
+        """Whether no value could fail the schema: `{}`, a title alone, `anyOf` with a `{}`,
+        every type there is."""
         if isinstance(schema, bool):
             return schema
         resolver = resolver.in_subresource(self._subresource(schema))
@@ -339,6 +342,12 @@ class _Reader:
                 holds = all(self._holds_on_all(one, resolver) for one in value)
             elif key == "anyOf":
                 holds = any(self._holds_on_all(one, resolver) for one in value)
+            elif key == "oneOf":
+                holds = len(value) == 1 and self._holds_on_all(value[0], resolver)
+            elif key == "type":
+                # Every integer is a number too.
+                named = {value} if isinstance(value, str) else {*value}
+                holds = named | {"integer"} >= {*_TYPES}
             else:
                 holds = False
             if not holds:
