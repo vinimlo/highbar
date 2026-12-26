@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=856ead9d43ee commit=6174125 -->
+<!-- source: README.md sha256=d4af0b3acd8d commit=a9fd7ab -->
 
-> 本文译自英文 [README.md](README.md) 在提交 6174125 时的版本，两者如有出入，以英文版为准。
+> 本文译自英文 [README.md](README.md) 在提交 a9fd7ab 时的版本，两者如有出入，以英文版为准。
 
 <div align="center">
 
