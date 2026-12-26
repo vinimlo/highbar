@@ -804,7 +804,8 @@ class TestRunner:
         # The executions with each value of agent.correlate that comes from one: its test id
         # or its session. A session may be shared, and then its value names none of them.
         self._by_value: dict[str, list[_Execution]] = {}
-        self._right_key_seen = False
+        # The keys of agent.correlate some record had, whatever the value.
+        self._right_keys_seen: set[str] = set()
         self._findings: list[_Finding] = []
         self._gates: dict[int, _Gate] = {}
         self._reported: dict[int, _Reported] = {}
@@ -895,7 +896,7 @@ class TestRunner:
         self._stopped, self._stop_reason = None, None
         self._strays = []
         self._by_value = {}
-        self._right_key_seen = False
+        self._right_keys_seen = set()
         self._warned = set()
         self._inventory, self._seen, self._undeclared = None, set(), {}
         self._on_the_list = {}
@@ -1808,8 +1809,9 @@ class TestRunner:
         has, which is misspelled, there or in the agent.
 
         A test id is highbar's own, and says it anywhere. A conversation's id says it only
-        while no record has the right key: an agent that writes the key may name another
-        conversation under a key of its own, such as the one this one was forked from.
+        while no record has its right key: an agent that writes the key may name another
+        conversation under a key of its own, such as the one this one was forked from. A
+        record with another key of agent.correlate, such as `test`, says nothing of this one.
         """
         named: dict[int, _KeyMeant] = {}
         for key, value in context.items():
@@ -1822,7 +1824,8 @@ class TestRunner:
             for name, expected in owner.correlate.items():
                 if str(expected) != str(value) or context.get(name) is not None:
                     continue
-                if not self._right_key_seen or _TEST_ID.search(str(self._correlate[name])):
+                seen = name in self._right_keys_seen
+                if not seen or _TEST_ID.search(str(self._correlate[name])):
                     named.setdefault(id(owner), _KeyMeant(owner, key, str(name)))
         return next(iter(named.values())) if len(named) == 1 else None
 
@@ -1833,7 +1836,10 @@ class TestRunner:
         another key, and those."""
         if self._otlp or self._parallel:
             return window, Window()
-        self._right_key_seen = self._right_key_seen or classify(window, correlate).correlated
+        read = (*window.tools, *window.turns, *window.llms, *window.retrievals)
+        self._right_keys_seen.update(
+            name for name in correlate if any(r.context.get(name) is not None for r in read)
+        )
 
         def split(records: Sequence[_Record]) -> tuple[list[_Record], list[_Record]]:
             rest: list[_Record] = []
@@ -1871,7 +1877,7 @@ class TestRunner:
                 named.append(replace(record, context=context))
                 if not isinstance(record, TurnRecord) or record.usage is not None:
                     # A turn that says nothing but its test changes nothing where it lands.
-                    self._warn_other_key(meant)
+                    self._warn_other_key(meant, record.context)
             return named
 
         llms = tagged(theirs.llms)
@@ -2357,10 +2363,16 @@ class TestRunner:
         )
         self._warn(UNDECLARED_WARNING.format(names=names))
 
-    def _warn_other_key(self, meant: _KeyMeant) -> None:
+    def _warn_other_key(self, meant: _KeyMeant, context: Mapping[str, Any]) -> None:
         if OTHER_KEY_WARNING not in self._warned:
             self._warned.add(OTHER_KEY_WARNING)
-            untagged = _untagged(meant.execution.correlate)
+            correlate = meant.execution.correlate
+            lacking = [str(name) for name in correlate if context.get(name) is None]
+            untagged = (
+                _untagged(correlate)
+                if len(lacking) == len(correlate)
+                else f"no {', '.join(lacking)}"
+            )
             self._warn(OTHER_KEY_WARNING.format(untagged=untagged, meant=meant))
 
     def _warn_once(
