@@ -20,6 +20,7 @@ import yaml
 
 from highbar._narrow import as_dict, as_list
 from highbar.assertions._match import (
+    CHARACTER_KEYS,
     LENGTH_KEYS,
     MATCHER_KEYS,
     NEGATIVE_KEYS,
@@ -28,6 +29,7 @@ from highbar.assertions._match import (
     REGEX_KEYS,
     SUBSTRING_KEYS,
     TEXT_MATCHER_KEYS,
+    is_length,
     validate_expected,
 )
 from highbar.domain.models import (
@@ -1515,11 +1517,12 @@ def _parse_llm(raw: Any, where: str) -> LlmExpect:
             if matcher is None:
                 raise SpecError(f"{where}: model must be a name or a text matcher")
             model = {}
+            # How long a model's name is says nothing about it.
+            names = TEXT_MATCHER_KEYS.difference(CHARACTER_KEYS)
             for key, operand in matcher.items():
-                if key not in TEXT_MATCHER_KEYS:
+                if key not in names:
                     raise SpecError(
-                        f"{where}.model: unknown matcher {key!r} "
-                        f"(use {', '.join(sorted(TEXT_MATCHER_KEYS))})"
+                        f"{where}.model: unknown matcher {key!r} (use {', '.join(sorted(names))})"
                     )
                 if not isinstance(operand, str) or not operand:
                     raise SpecError(f"{where}.model: {key} must be a non-empty string")
@@ -1627,6 +1630,9 @@ def _parse_response(raw: Any, where: str) -> ResponseExpect:
     check_keys(raw, "response", response_where)
     matcher: dict[str, Any] = {key: value for key, value in raw.items() if key in TEXT_MATCHER_KEYS}
     for key, value in matcher.items():
+        if key in CHARACTER_KEYS:
+            _check_limit(key, value, response_where, 'for an empty reply, write equals: ""')
+            continue
         require_type(value, str, response_where, f"{key} must be a string")
         if not value and key != "equals":
             # "" is in every answer (and matches every answer): a check that cannot fail.
@@ -1731,6 +1737,10 @@ def _parse_call_error(raw: Any, where: str) -> bool | dict[str, Any]:
             '{contains: "Timeout"}; a bare text would be ambiguous between equals and contains'
         )
     for key, operand in matcher.items():
+        if key in CHARACTER_KEYS:
+            way_out = "an empty error is no error; write error: false for a call that must not fail"
+            _check_limit(key, operand, f"{where}.error", way_out)
+            continue
         if isinstance(operand, bool):
             # A boolean is never text (HB-46): this check could never pass.
             raise SpecError(
@@ -1764,6 +1774,22 @@ def _parse_call_error(raw: Any, where: str) -> bool | dict[str, Any]:
     return matcher
 
 
+def _check_limit(key: str, limit: Any, where: str, way_out: str) -> None:
+    """A limit on a reply or an error (I28): a whole number, 1 or more.
+
+    Only an empty text has 0 characters, and there it is no reply to check and no error.
+    """
+    if is_length(limit) and limit > 0:
+        return
+    if limit is None or isinstance(limit, bool):
+        # As the YAML author wrote it: null, or nothing after the colon.
+        shown = "an empty value (null)" if limit is None else str(limit).lower()
+    else:
+        shown = repr(limit)
+    message = f"{where}: '{key}' needs a whole number, 1 or more, got {shown}"
+    raise SpecError(f"{message}; {way_out}" if is_length(limit) else message)
+
+
 def _refuse_bounds_on_text(raw: dict[Any, Any], where: str, what: str) -> None:
     """Refuse the matchers that only values of params and result have.
 
@@ -1772,8 +1798,8 @@ def _refuse_bounds_on_text(raw: dict[Any, Any], where: str, what: str) -> None:
     for key in raw:
         if key in NUMBER_KEYS or key in LENGTH_KEYS:
             raise SpecError(
-                f"{where}: '{key}' does not apply to {what}, which is text; "
-                "bounds and lengths go in the values of params and result"
+                f"{where}: '{key}' does not apply to {what}, which is text; chars_lte limits "
+                "its characters, and bounds and lengths go in the values of params and result"
             )
         if key in MATCHER_KEYS and key not in TEXT_MATCHER_KEYS:
             raise SpecError(f"{where}: '{key}' works only in the values of params and result")

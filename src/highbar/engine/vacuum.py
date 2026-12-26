@@ -112,8 +112,11 @@ def _holds(expect: Expect, doing: _Doing) -> bool:
 
 def _least_reply(expect: Expect) -> str:
     """Nothing, or a word where a run could not check nothing (I59): what "every tool"
-    shows is about the calls, and any reply at all would leave it to them."""
-    return "" if no_text_to_check("", expect) is None else "OK"
+    shows is about the calls, and any reply at all would leave it to them. The word is cut
+    to the test's ``chars_lte`` (I28), which is 1 or more."""
+    if expect.response is None or no_text_to_check("", expect) is None:
+        return ""
+    return "OK"[: expect.response.matcher.get("chars_lte")]
 
 
 def _beyond_trivial(test: Test) -> str | None:

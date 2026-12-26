@@ -426,3 +426,45 @@ def test_i59_calling_every_tool_is_still_found_next_to_a_negative_reply_check(
         """,
     )
     assert found["searches"] == ("every tool",)
+
+
+def test_i28_a_limit_alone_passes_on_echo_and_not_on_silence(tmp_path: Path) -> None:
+    found = _probe(
+        tmp_path,
+        """
+        - name: is short
+          trigger: "hi"
+          expect:
+            response: {chars_lte: 280}
+        - name: is short and helps
+          trigger: "hi"
+          expect:
+            response: {chars_lte: 280, contains: "order"}
+        """,
+    )
+    # "order", which the other test looks for, is short too.
+    assert found["is short"] == ("echo", "every option")
+    assert found["is short and helps"] == ()
+
+
+def test_i28_calling_every_tool_is_still_found_next_to_the_tightest_limit(
+    tmp_path: Path,
+) -> None:
+    # Any reply of one character passes it in a run, so the one vacuum tries has to fit.
+    found = _probe(
+        tmp_path,
+        """
+        - name: searches
+          trigger: "find a dress"
+          expect:
+            function_calls:
+              - name: search
+            response: {chars_lte: 1}
+        - name: never books unasked
+          trigger: "hi"
+          expect:
+            forbid: [book]
+            response: {icontains: "hello"}
+        """,
+    )
+    assert found["searches"] == ("every tool",)

@@ -100,7 +100,7 @@ With no `min_pass`, all ten runs must pass. See [repetition](/guides/repetition)
 
 ## A reply that says nothing
 
-Every negative matcher holds on an empty text, so an agent whose model went silent would pass all its guardrails. When a test's `response` has only negative matchers (`not_contains`, `not_icontains`, `not_matches`, `not_imatches`) and the reply is empty or only spaces, the test is an `error`:
+Every negative matcher holds on an empty text, so an agent whose model went silent would pass all its guardrails. When a test's `response` has only negative matchers (`not_contains`, `not_icontains`, `not_matches`, `not_imatches`) or a limit (`chars_lte`), and the reply is empty or only spaces, the test is an `error`:
 
 ```text
 the reply is empty, so not_contains had no text to check
