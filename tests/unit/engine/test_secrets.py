@@ -17,7 +17,7 @@ import pytest
 
 from highbar.adapters.http_client import AgentResponseError
 from highbar.assertions.response import ResponseAssertion, truncate
-from highbar.domain.models import AgentConfig, Expect, ResponseExpect, Spec, Suite
+from highbar.domain.models import AgentConfig, Expect, ResponseExpect, Spec, Suite, Window
 from highbar.domain.models import Test as Case
 from highbar.engine.parser import parse_spec
 from highbar.engine.runner import TestRunner as Runner
@@ -422,11 +422,13 @@ class TestOutput:
         client = MagicMock()
         client.send.side_effect = AgentResponseError(f"HTTP 401: echo Bearer {TOKEN}")
         reporter = MagicMock()
+        collector = MagicMock()
+        collector.collect.return_value = Window()
 
         Runner(
             adapter=MagicMock(),
             client=client,
-            collector=MagicMock(),
+            collector=collector,
             assertions=[ResponseAssertion()],
             reporter=reporter,
             settle_time=0,
