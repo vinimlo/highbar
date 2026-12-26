@@ -27,11 +27,14 @@ from highbar.assertions._match import (
     NUMBER_KEYS,
     ONE_VALUE_NEGATIVES,
     REGEX_KEYS,
+    RESPONSE_KEYS,
     SUBSTRING_KEYS,
     TEXT_MATCHER_KEYS,
     is_length,
+    read_schemas,
     validate_expected,
 )
+from highbar.assertions.schema import SCHEMA_KEY, read_schema
 from highbar.domain.models import (
     TRACE_FORMATS,
     AgentConfig,
@@ -272,7 +275,7 @@ def _check_matchers(loader: _StrictLoader, node: yaml.Node | None, checked: set[
 
     `contains: 10.00` looked for "10.0", which is in "R$ 10.05", and `not_contains: 12:30`
     for "750". A list is a literal, as `validate_expected` reads it, and so is the value of
-    `equals`.
+    `equals`. A schema has keywords and names, and no matcher.
     """
     if node is None or id(node) in checked:
         return
@@ -295,7 +298,7 @@ def _check_matchers(loader: _StrictLoader, node: yaml.Node | None, checked: set[
             for item in _items(value):
                 if isinstance(item, yaml.ScalarNode):
                     _check_typed(loader, name, item)
-        elif name != "equals":
+        elif name not in ("equals", SCHEMA_KEY):
             _check_matchers(loader, value, checked)
 
 
@@ -1624,26 +1627,33 @@ def _parse_check(raw: Any, where: str) -> str:
 def _parse_response(raw: Any, where: str) -> ResponseExpect:
     if raw is None or ((mapping := as_dict(raw)) is not None and not user_keys(mapping)):
         raise SpecError(
-            f"{where}: response has no matcher (use {', '.join(sorted(TEXT_MATCHER_KEYS))})"
+            f"{where}: response has no matcher (use {', '.join(sorted(RESPONSE_KEYS))})"
         )
     require_type(raw, dict, where, "response must be a mapping")
     response_where = f"{where}.response"
     _refuse_bounds_on_text(raw, response_where, "the reply")
     check_keys(raw, "response", response_where)
-    matcher: dict[str, Any] = {key: value for key, value in raw.items() if key in TEXT_MATCHER_KEYS}
+    matcher: dict[str, Any] = {key: value for key, value in raw.items() if key in RESPONSE_KEYS}
     for key, value in matcher.items():
         if key in CHARACTER_KEYS:
             _check_limit(key, value, response_where, 'for an empty reply, write equals: ""')
             continue
-        require_type(value, str, response_where, f"{key} must be a string")
-        if not value and key != "equals":
-            # "" is in every answer (and matches every answer): a check that cannot fail.
-            raise SpecError(f"{response_where}: {key} cannot be empty")
+        if key != SCHEMA_KEY:
+            require_type(value, str, response_where, f"{key} must be a string")
+            if not value and key != "equals":
+                # "" is in every answer (and matches every answer): a check that cannot fail.
+                raise SpecError(f"{response_where}: {key} cannot be empty")
         if _has_template(value):
             raise SpecError(
                 f"{response_where}.{key}: templates are only resolved in triggers; "
                 "here '{{...}}' would be compared as literal text"
             )
+        if key == SCHEMA_KEY:
+            _check_text_keys(value, f"{response_where}.{key}")
+            try:
+                matcher[key] = read_schema(value, f"{response_where}.{key}")
+            except ValueError as e:
+                raise SpecError(str(e)) from None
         if key in REGEX_KEYS:
             try:
                 re.compile(value)
@@ -1659,6 +1669,7 @@ def _parse_function_call(raw: Any, where: str) -> FunctionCallExpect:
     if "name" not in raw:
         raise SpecError(f"{where}: missing 'name' (the tool expected to be called)")
 
+    read: dict[str, dict[str, Any]] = {}
     for field in ("params", "result"):
         value = raw.get(field)
         if value is not None:
@@ -1674,19 +1685,33 @@ def _parse_function_call(raw: Any, where: str) -> FunctionCallExpect:
         # The keys at the top are argument names, as `subset_match` reads them: a tool
         # may well take an argument called `gt` or `len`, so only their values are
         # checked as expected values.
+        if value is not None:
+            read[field] = {}
         for name, expected in (as_dict(value) or {}).items():
-            try:
-                validate_expected(expected, f"{where}.{field}.{name}")
-            except ValueError as e:
-                raise SpecError(str(e)) from None
+            if name == SCHEMA_KEY:
+                whole = "; for the whole return value, use returns" if field == "result" else ""
+                raise SpecError(
+                    f"{where}.{field}: '{SCHEMA_KEY}' checks one value, not the whole of {field}: "
+                    f"write it under the name of the value{whole}"
+                )
+            read[field][name] = _read_expected(expected, f"{where}.{field}.{name}")
 
     return FunctionCallExpect(
         name=_parse_call_name(raw["name"], where),
-        params=raw.get("params"),
-        result=raw.get("result"),
+        params=read.get("params"),
+        result=read.get("result"),
         returns=_parse_returns(raw, where),
         error=_parse_call_error(raw.get("error", False), where),
     )
+
+
+def _read_expected(expected: Any, where: str) -> Any:
+    """An expected value once its matchers are checked, with the schemas in it read (I29)."""
+    try:
+        validate_expected(expected, where)
+        return read_schemas(expected, where)
+    except ValueError as e:
+        raise SpecError(str(e)) from None
 
 
 def _check_text_keys(value: Any, where: str) -> None:
@@ -1719,11 +1744,7 @@ def _parse_returns(raw: dict[str, Any], where: str) -> Any:
             "here '{{...}}' would be compared as literal text"
         )
     _check_text_keys(value, f"{where}.returns")
-    try:
-        validate_expected(value, f"{where}.returns")
-    except ValueError as e:
-        raise SpecError(str(e)) from None
-    return value
+    return _read_expected(value, f"{where}.returns")
 
 
 def _parse_call_error(raw: Any, where: str) -> bool | dict[str, Any]:
@@ -1802,6 +1823,13 @@ def _refuse_bounds_on_text(raw: dict[Any, Any], where: str, what: str) -> None:
             raise SpecError(
                 f"{where}: '{key}' does not apply to {what}, which is text; chars_lte limits "
                 "its characters, and bounds and lengths go in the values of params and result"
+            )
+        if key == SCHEMA_KEY:
+            if what == "the reply":
+                continue
+            raise SpecError(
+                f"{where}: '{key}' does not apply to {what}, which is text; it goes in response, "
+                "for a reply that is JSON, and in the values of params, result and returns"
             )
         if key in MATCHER_KEYS and key not in TEXT_MATCHER_KEYS:
             raise SpecError(f"{where}: '{key}' works only in the values of params and result")

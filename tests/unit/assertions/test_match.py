@@ -162,6 +162,8 @@ _PLURAL_SLIPS = [
     ("ltees", "lte"),
     ("len_ltees", "len_lte"),
     ("chars_ltees", "chars_lte"),
+    ("matches_schemas", "matches_schema"),
+    ("matches_schemaes", "matches_schema"),
     ("contains_alls", "contains_all"),
     ("contains_alles", "contains_all"),
     ("icontain", "icontains"),
@@ -439,7 +441,7 @@ class TestValidateExpected:
             if typed not in MATCHER_KEYS and _stem(typed) in _NEAR_MISSES
         }
         assert reached == {key for key, _ in _PLURAL_SLIPS} | {"match", "lens"}
-        assert len(reached) == 36
+        assert len(reached) == 38
 
     @pytest.mark.parametrize("key", ["not_equal", "iequal"])
     def test_i57_a_word_inside_a_matcher_name_is_still_refused(self, key: str) -> None:

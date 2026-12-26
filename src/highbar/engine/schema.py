@@ -11,7 +11,7 @@ import difflib
 from collections.abc import Mapping
 from typing import Any
 
-from highbar.assertions._match import TEXT_MATCHER_KEYS, is_opposite
+from highbar.assertions._match import RESPONSE_KEYS, is_opposite
 
 
 class SpecError(ValueError):
@@ -87,7 +87,7 @@ ALLOWED_KEYS: dict[str, frozenset[str]] = {
     "check": frozenset({"python"}),
     "budget": frozenset({"max_input_tokens", "max_cost"}),
     "function_call": frozenset({"name", "params", "result", "returns", "error"}),
-    "response": TEXT_MATCHER_KEYS,
+    "response": RESPONSE_KEYS,
 }
 
 # Keys starting with this are the author's own (YAML anchors, notes), as in compose

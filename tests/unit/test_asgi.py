@@ -188,7 +188,7 @@ def test_s2_sdk_imports_only_the_standard_library() -> None:
     """`highbar[sdk]` used to promise zero dependencies and install four (S2)."""
     code = (
         "import sys, highbar; from highbar import Highbar, asgi; import highbar.sdk; "
-        "print(sorted({'yaml', 'httpx', 'rich', 'typer'} & set(sys.modules)))"
+        "print(sorted({'yaml', 'httpx', 'rich', 'typer', 'jsonschema'} & set(sys.modules)))"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
 

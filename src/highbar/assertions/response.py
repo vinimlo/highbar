@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from highbar.assertions._match import value_match
+from highbar.assertions.schema import SCHEMA_KEY, misfit, parse_json
 from highbar.domain.models import AssertionResult, Expect, Trace
 from highbar.engine.secrets import ELLIPSIS
 
@@ -52,13 +53,31 @@ class ResponseAssertion:
         got = repr(truncate(response))
         results: list[AssertionResult] = []
         for key, operand in expect.response.matcher.items():
-            if value_match({key: operand}, response):
+            if key == SCHEMA_KEY:
+                failed = _schema_failure(operand, response)
+            else:
+                holds = value_match({key: operand}, response)
+                failed = None if holds else _why(key, operand, response)
+            if failed is None:
                 results.append(AssertionResult(passed=True, message=""))
             else:
-                condition, why = _why(key, operand, response)
+                condition, why = failed
                 message = f"{why}. Got: {got}"
                 results.append(AssertionResult(passed=False, message=message, condition=condition))
         return results
+
+
+def _schema_failure(schema: dict[str, Any], response: str) -> tuple[str, str] | None:
+    """``_why`` for a schema (I29), which the reply has to fit as JSON, whole."""
+    try:
+        value = parse_json(response)
+    except ValueError:
+        return "Response is not JSON", "Response is not JSON"
+    found = misfit(schema, value)
+    if found is None:
+        return None
+    condition = "Response does not fit the schema"
+    return condition, f"{condition}{found}"
 
 
 def _why(key: str, operand: Any, response: str) -> tuple[str, str]:

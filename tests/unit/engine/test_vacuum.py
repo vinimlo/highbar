@@ -468,3 +468,27 @@ def test_i28_calling_every_tool_is_still_found_next_to_the_tightest_limit(
         """,
     )
     assert found["searches"] == ("every tool",)
+
+
+def test_i29_a_schema_is_beaten_by_no_silence_and_no_echo(tmp_path: Path) -> None:
+    found = _probe(
+        tmp_path,
+        """
+        - name: answers an order
+          trigger: "Where is my order?"
+          expect:
+            response: {matches_schema: {type: object, required: [id]}}
+        - name: answers the order it was sent
+          trigger: '{"id": 1}'
+          expect:
+            response: {matches_schema: {type: object, required: [id]}}
+        - name: asks for one
+          trigger: "hi"
+          expect:
+            response: {contains: "order"}
+            function_calls: [{name: ask, params: {q: {matches_schema: {type: string}}}}]
+        """,
+    )
+    assert found["answers an order"] == ()
+    assert found["answers the order it was sent"] == ("echo",)
+    assert found["asks for one"] == ()
