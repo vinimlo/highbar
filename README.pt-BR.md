@@ -69,7 +69,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.4.0
+  Highbar v0.4.1
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -155,7 +155,7 @@ o número do cartão na resposta.
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.4.0
+  Highbar v0.4.1
   Running specs/quickstart.highbar.yaml
 
   Orders

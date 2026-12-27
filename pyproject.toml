@@ -1,6 +1,6 @@
 [project]
 name = "highbar"
-version = "0.4.0"
+version = "0.4.1"
 description = "Evals for AI agents that behave like tests."
 dynamic = ["readme"]  # README.md, rewritten for PyPI: see fancy-pypi-readme below
 license = "MIT"

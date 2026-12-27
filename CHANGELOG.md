@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
+
+Every spec that 0.4.0 loaded still loads. Some tests that passed can now fail or end in `error`: see "Upgrading from 0.4.0" below.
 
 ### Fixed
 
@@ -9,6 +11,11 @@
 - An agent highbar did not start and that does not answer is no longer said to have failed to start: `the agent is not ready: health check ... failed`, in place of `could not start the agent: ...`. The exit code (2) and the report's `stopped.reason` (`agent_start_failed`) are the same.
 - The `hb.turn(...)` a "not observed" message suggests can be pasted as it is. A key of `agent.correlate` that is no argument name, like `conversation-id`, is written `hb.turn(**{"conversation-id": ...})`. For a key `hb.turn` keeps for itself, `message`, the message says to correlate by another key: `hb.turn(message=...)` writes the turn's message, never its context. The same goes for `hb.llm`, `hb.retrieval` and `hb.record` where a "cannot tell which test made" message names them: `hb.llm() can also be given it, as hb.llm(**{"conversation-id": ...})`, and for a key like `model`, `hb.llm takes model as its own argument, not as context, so it cannot be given the tag`.
 - Messages with a count read right when it is one: `the trace records read while this test ran (1) carry no context`, `no call answered: 1 of 1 failed`, `put 1 item in the prompt`.
+
+### Upgrading from 0.4.0
+
+- A late record that has only some of the keys of `agent.correlate` counts for the test they name. A test that was green can fail for a late call, model call, retrieval or usage of its own, end in `error` when other tests share the value that names it, or no longer pass on the call of another. A warning names the key that is missing: write it in the context of the records, or take it out of `agent.correlate`.
+- A test that checks `llm` or `retrieval` is now an `error` when a model call or a retrieval that counts for no test, because its context lacks a key of `agent.correlate`, would change its result. It used to be judged as if that record were not there. Keep the context with `contextvars.copy_context()` where the agent leaves the request, or give it to `hb.llm()` and `hb.retrieval()`.
 
 ## 0.4.0
 
