@@ -7,6 +7,7 @@ and a test whose result it would change is an error.
 
 from __future__ import annotations
 
+import random
 import threading
 from dataclasses import replace
 from typing import Any
@@ -33,6 +34,7 @@ from highbar.domain.models import (
     Window,
 )
 from highbar.domain.models import Test as Case
+from highbar.engine import records
 from tests.unit.engine.fakes import FakeAgent, Script
 from tests.unit.engine.test_jobs import TIMEOUT, _Agent, _runner, _seen, _spec
 from tests.unit.engine.test_observation import _run, _summary, _warnings
@@ -184,6 +186,16 @@ class TestInTheWindow:
 
         assert [t.status for t in before.tests] == [Status.ERROR]
         assert [t.status for t in after.tests] == [Status.PASSED]
+
+    def test_two_are_judged_in_the_place_they_were_recorded(self) -> None:
+        """The last call that answered is the test's own, whoever made the two before it."""
+        large = Expect(llm=LlmExpect(model={"equals": "large"}))
+        summary, _ = _ran(
+            lambda _, test: _window(_llm("small"), _llm("small"), _llm("large", test=test)), large
+        )
+
+        (test,) = summary.tests
+        assert test.status is Status.PASSED, test.errors
 
     def test_each_turn_is_judged_with_its_own(self) -> None:
         def script(message: str, test: str) -> Window:
@@ -404,6 +416,92 @@ class TestTheWarning:
             "some tool calls",
             "some `llm` records",
         ]
+
+
+class TestTheCost:
+    """With --jobs, each test that ended is a suspect of each record with no context: 400 tests
+    took 6 s instead of 0.7 when each read looked again at all of them."""
+
+    @pytest.mark.parametrize("jobs", [1, 2])
+    def test_a_test_keeps_only_the_kinds_it_checks(self, jobs: int) -> None:
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            agent.write(_window(_llm(test=test_id), _llm(), _docs(test=test_id), _docs()))
+            if message == "1" and jobs == 1:  # and one of the first test, late
+                agent.write(_window(_llm(test=agent.ids["0"])))
+
+        runner = _runner(_Agent(script), jobs=jobs, watch=0)
+        nine = Expect(llm=LlmExpect(max_calls=9))
+        runner.run(_spec(*(Case(trigger=str(n), expect=e) for n, e in enumerate([SAYS_OK, nine]))))
+
+        kept = [set(e.records) for e in sorted(runner._executions, key=lambda e: e.test_index)]
+        assert kept == [set(), {"llm"}]
+
+    def test_what_was_judged_before_is_not_read_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lengths: list[int] = []
+        llm = records.KINDS[0]
+
+        def check(calls: list[Any], asked: Any) -> list[str]:
+            lengths.append(len(calls))
+            return llm.check(calls, asked)
+
+        monkeypatch.setattr(records, "KINDS", (replace(llm, check=check),))
+        read = records.Read(own=[_llm(test="a")])
+        for tried in range(200):
+            read.add(_llm(), own=False)
+            expect = Expect(llm=LlmExpect(max_calls=999, fallback=False))
+            assert not records.judge(expect, {"llm": read}, since={"llm": tried}).doubts
+
+        assert max(lengths) == 3  # its own, the last one judged, and the new one
+        assert len(lengths) <= 3 * 200  # its own alone, with the new one, and those three
+
+    def test_it_says_what_reading_them_all_says(self) -> None:
+        """Random records in random batches: the short way and the long way agree on each."""
+        draw = random.Random(7)
+        doubted = agreed = 0
+        for _ in range(3000):
+            asked = {
+                "max_calls": draw.choice([None, 2, 4, 6]),
+                "fallback": draw.choice([None, True, False]),
+                "last_role": draw.choice([None, "system"]),
+                "model": draw.choice([None, {"equals": "m"}]),
+            }
+            documents = RetrievalExpect(
+                includes=(ItemRef("a"),) if draw.random() < 0.5 else (),
+                excludes=("z",),
+                max_items=draw.choice([None, 1]),
+            )
+            expect = Expect(llm=LlmExpect(**asked), retrieval=documents)
+
+            def one(kind: str) -> LlmCall | Retrieval:
+                if kind == "retrieval":
+                    return _docs(
+                        *draw.choices(["a", "b", "z"], [6, 6, 1], k=draw.choice([1, 1, 2]))
+                    )
+                return LlmCall(
+                    ts=1.0,
+                    model=draw.choice(["m"] * 9 + ["other"]),
+                    error=draw.choice([None] * 6 + ["timeout"]),
+                    attempt=draw.choice([None] * 12 + [2]),
+                    roles=draw.choice([("system",)] * 9 + [("user",)]),
+                )
+
+            reads = {kind: records.Read(own=[one(kind)]) for kind in ("llm", "retrieval")}
+            judged = records.judge(expect, reads)
+            while not (judged.failures or judged.doubts) and len(reads["llm"].strays) < 12:
+                tried = {kind: len(read.strays) for kind, read in reads.items()}
+                for kind, read in reads.items():
+                    for _ in range(draw.randint(0, 3)):
+                        read.add(one(kind), own=False)
+                judged = records.judge(expect, reads, since=tried)
+                assert judged == records.judge(expect, reads), (expect, reads, tried)
+                agreed += not judged.doubts
+                if not judged.doubts and draw.random() < 0.3:
+                    reads["llm"].add(one("llm"), own=True)
+                    judged = records.judge(expect, reads)
+            doubted += bool(judged.doubts)
+        assert doubted > 500 and agreed > 500, (doubted, agreed)
 
 
 class TestJobs:

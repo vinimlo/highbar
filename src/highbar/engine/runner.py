@@ -281,7 +281,7 @@ class _Execution:
     tools: list[Trace] = field(default_factory=list[Trace])
     # Its records of the types beyond tool calls (HB-11, HB-3), and those with no context that
     # may be its own, as late ones add to them.
-    records: Reads = field(default_factory=dict[str, list[Read]])
+    records: Reads = field(default_factory=dict[str, Read])
     passed: bool = False
     # Unverified only for a model call or a retrieval with no context: a late record of its own
     # can still fail it, whoever made that one.
@@ -659,20 +659,27 @@ def _suites(tests: tuple[TestOutcome, ...]) -> tuple[SuiteOutcome, ...]:
     return tuple(SuiteOutcome(name, add_up(turns)) for name, turns in usages.items())
 
 
-def _records_of(window: Window, shared: Window, correlate: Mapping[str, Any]) -> Reads:
-    """The records beyond tool calls that are of the execution of ``correlate``, or may be.
+def _records_of(
+    expect: Expect, window: Window, shared: Window, correlate: Mapping[str, Any]
+) -> Reads:
+    """The records ``expect`` checks, beyond tool calls, that are of the execution of
+    ``correlate``, or may be.
 
     ``shared`` (--jobs) comes from other reads, so only the clock says where each goes: `ts`
     is when the agent wrote it."""
-    reads: dict[str, list[Read]] = {}
+    reads: Reads = {}
     for kind in KINDS:
+        if kind.asked(expect) is None:
+            continue
         read = [
-            Read(record, own=whose is Attribution.MINE)
+            (record, whose is Attribution.MINE)
             for record in kind.of(window)
             if (whose := attribute(record.context, correlate)) is not Attribution.OTHER
         ]
-        strays = [Read(record, own=False) for record in kind.of(shared)]
-        reads[kind.name] = list(heapq.merge(strays, read, key=lambda r: r.record.ts))
+        strays = [(record, False) for record in kind.of(shared)]
+        reads[kind.name] = found = Read()
+        for record, own in heapq.merge(strays, read, key=lambda r: r[0].ts):
+            found.add(record, own=own)
     return reads
 
 
@@ -1962,8 +1969,8 @@ class TestRunner:
                 owner = self._owner(record.context, current)
                 if owner is not None:
                     self._warn_missing_key(owner, record)
-                    read = [*owner.records.get(kind.name, []), Read(record, own=True)]
-                    owner.records = {**owner.records, kind.name: read}
+                    if owner.expect is not None and kind.asked(owner.expect) is not None:
+                        owner.records.setdefault(kind.name, Read()).add(record, own=True)
                     late[id(owner)] = (owner, late.get(id(owner), (owner, 0))[1] + 1)
         for execution, count in late.values():
             if execution.expect is None or not (execution.passed or execution.in_doubt):
@@ -2068,12 +2075,19 @@ class TestRunner:
         by_a_call = bool(errors)
         records: list[Trace | LlmCall | Retrieval] = [*tools] if by_a_call else []
         what = [_names(tools)] if by_a_call else []
-        tried = {name: len(read) for name, read in execution.records.items()}
-        strays = _records_of(untagged, Window(), execution.correlate)
-        if any(strays.values()):
-            execution.records = {
-                name: [*execution.records.get(name, []), *read] for name, read in strays.items()
-            }
+        # Only what it checks is kept: with --jobs, every test that ended is a suspect of every
+        # record with no context.
+        found = [
+            (kind, strays)
+            for kind in KINDS
+            if kind.asked(execution.expect) is not None and (strays := kind.of(untagged))
+        ]
+        if found:
+            tried = {name: len(read.strays) for name, read in execution.records.items()}
+            for kind, strays in found:
+                read = execution.records.setdefault(kind.name, Read())
+                for record in strays:
+                    read.add(record, own=False)
             for doubt in judge(execution.expect, execution.records, since=tried).doubts:
                 errors += doubt.with_them
                 records += doubt.records
@@ -3526,7 +3540,7 @@ class TestRunner:
             # Nothing in the window is tagged: it is all there is to go by. An attached
             # agent may be serving others, and their tokens are not this test's.
             traces = window.tools
-            records: Reads = {k.name: [Read(r, own=True) for r in k.of(window)] for k in KINDS}
+            records: Reads = {kind.name: Read(own=[*kind.of(window)]) for kind in KINDS}
             log.tools = list(traces)
             log.records = stray if self._managed else []
             log.turns = list(window.turns)
@@ -3567,7 +3581,7 @@ class TestRunner:
                 lost = self._also_untagged(expect, classified.unattributed, execution.correlate)
                 return unverified(self._not_observed(classified, execution.correlate) + lost)
             traces = classified.mine.tools
-            records = _records_of(window, shared, execution.correlate)
+            records = _records_of(expect, window, shared, execution.correlate)
             log.tools = list(traces)
             log.records = self._read_usage(classified.mine.turns)
             log.turns = list(classified.mine.turns)

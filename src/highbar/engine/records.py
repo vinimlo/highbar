@@ -8,13 +8,13 @@ test. It may still be of the one being judged: a result it would change is not k
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from highbar.assertions.llm import check_llm
 from highbar.assertions.records import RecordNotObserved
 from highbar.assertions.retrieval import check_retrieval
-from highbar.domain.models import Expect, LlmCall, Retrieval, Window
+from highbar.domain.models import Expect, LlmCall, LlmExpect, Retrieval, Window
 
 # agent.llm_proxy (HB-30): the `source` of the records highbar's proxy writes.
 PROXY = "proxy"
@@ -30,9 +30,19 @@ class Kind:
     of: Callable[[Window], list[Any]]
     asked: Callable[[Expect], Any]  # what `expect` asks of it, None for nothing
     check: Callable[[list[Any], Any], list[str]]
+    # What was asked, for a list with this many records left out of it. A check may read each
+    # record, the one before it, the last ones and how many there are, and nothing else of
+    # those left out (``Read.latest``).
+    without: Callable[[Any, int], Any] = lambda asked, _: asked
 
     def count(self, records: list[Any]) -> str:
         return self.one if len(records) == 1 else f"{len(records)} {self.many}"
+
+
+def _fewer_calls(asked: LlmExpect, left_out: int) -> LlmExpect:
+    if asked.max_calls is None:
+        return asked
+    return replace(asked, max_calls=asked.max_calls - left_out)
 
 
 KINDS = (
@@ -44,6 +54,7 @@ KINDS = (
         lambda window: [call for call in window.llms if call.source != PROXY],
         lambda expect: expect.llm,
         check_llm,
+        _fewer_calls,
     ),
     Kind(
         "retrieval",
@@ -56,16 +67,45 @@ KINDS = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass
 class Read:
-    """A record read for a test: its own, or one with no context that may be its own."""
+    """The records of a kind read for a test: its own, and those with no context that may be."""
 
-    record: LlmCall | Retrieval
-    own: bool
+    own: list[Any] = field(default_factory=list[Any])
+    strays: list[Any] = field(default_factory=list[Any])
+    # How many of ``own`` were written before each of ``strays``.
+    places: list[int] = field(default_factory=list[int])
+
+    def add(self, record: LlmCall | Retrieval, *, own: bool) -> None:
+        """``record`` was written after all that is here."""
+        if own:
+            self.own.append(record)
+        else:
+            self.strays.append(record)
+            self.places.append(len(self.own))
+
+    def with_one(self, n: int) -> list[Any]:
+        """Its own and the stray ``n``, in the order they were written."""
+        place = self.places[n]
+        return [*self.own[:place], self.strays[n], *self.own[place:]]
+
+    def together(self) -> list[Any]:
+        """Its own and every stray, in the order they were written."""
+        if not self.places or self.places[0] == len(self.own):
+            return [*self.own, *self.strays]
+        order = [*((n, 1) for n in range(len(self.own))), *((place, 0) for place in self.places)]
+        records = [*self.own, *self.strays]
+        return [records[n] for n in sorted(range(len(records)), key=order.__getitem__)]
+
+    def latest(self, tried: int) -> tuple[list[Any], int]:
+        """Its own, the strays after the first ``tried`` and the one they came after, and how
+        many that leaves out. The later ones were written after all of its own."""
+        kept = tried - (tried > 0 and self.places[tried - 1] == len(self.own))
+        return [*self.own, *self.strays[kept:]], kept
 
 
-# The records read for a test, by the name of their kind, in the order they were written.
-Reads = Mapping[str, list[Read]]
+# What was read for a test, by the name of its kind: only of the kinds its `expect` checks.
+Reads = dict[str, Read]
 
 
 @dataclass(frozen=True)
@@ -90,37 +130,38 @@ def judge(expect: Expect, reads: Reads, since: Mapping[str, int] | None = None) 
     """``expect`` against the records of ``reads``.
 
     A record with no context is tried alone and with the others: `model` reads the last call
-    that answered, so one can hide what another shows. ``since`` leaves out of the trials
-    alone what an earlier judgement of the same records, by kind, has tried.
+    that answered, so one can hide what another shows. ``since`` says how many of them, by
+    kind, were there when an earlier judgement passed the test whoever made them. With --jobs a
+    test is judged again at every read that finds more, so what they said is not read again.
     """
     judged = Judged([], [], [])
     for kind in KINDS:
         asked = kind.asked(expect)
         if asked is None:
             continue
-        read = reads.get(kind.name, [])
-        own = [r.record for r in read if r.own]
-        strays = [r for r in read if not r.own]
-        if not own and strays:
-            judged.doubts.append(Doubt(kind, [r.record for r in strays]))
+        read = reads.get(kind.name) or Read()
+        if not read.own and read.strays:
+            judged.doubts.append(Doubt(kind, [*read.strays]))
             continue
         try:
-            without = kind.check(own, asked)
+            without = kind.check(read.own, asked)
         except RecordNotObserved as e:
             judged.unseen.append(str(e))
             continue
         changed: list[Any] = []
         with_them = without
         tried = (since or {}).get(kind.name, 0)
-        for stray in (r for r in read[tried:] if not r.own):
-            alone = kind.check([r.record for r in read if r.own or r is stray], asked)
+        for n in range(tried, len(read.strays)):
+            alone = kind.check(read.with_one(n), asked)
             if bool(alone) != bool(without):
-                changed.append(stray.record)
+                changed.append(read.strays[n])
                 with_them = alone
-        if len(strays) > 1:
-            together = kind.check([r.record for r in read], asked)
+        latest, left_out = read.latest(tried)
+        settled = left_out > 0 and not kind.check(latest, kind.without(asked, left_out))
+        if len(read.strays) > 1 and not settled:
+            together = kind.check(read.together(), asked)
             if bool(together) != bool(without):
-                changed = changed or [r.record for r in strays]
+                changed = changed or [*read.strays]
                 with_them = together
         if changed:
             judged.doubts.append(Doubt(kind, changed, without, with_them))
