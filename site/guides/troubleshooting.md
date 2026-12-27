@@ -55,7 +55,8 @@ A bind mount such as `-v ./var/traces.jsonl:/app/traces.jsonl`, or a compose `vo
 
 - **`not observed`**: no trace record shows the agent handled this message. In attach mode the message says whether nothing was written, the records had no context, or they had context without the keys of `agent.correlate`. See [attach mode](/guides/attach-mode#which-records-belong-to-a-test).
 - **`cannot tell which test made get_order`**: a call with no test id would decide the result. The call was made outside the request's context, typically in a thread the agent started. Start it with `contextvars.copy_context().run(...)`, or pass the tag to `hb.record()`.
-- **`HTTP 307 … redirected to …`**, **`no response in 60s (agent.timeout)`**, **an empty reply**: the request did not get an answer to check. Fix the endpoint, or raise `agent.timeout`.
+- **`HTTP 307 … redirected to …`**, **`no response in 60s (agent.timeout)`**, **an empty body**: the request did not get an answer to check. Fix the endpoint, or raise `agent.timeout`.
+- **`the reply is empty, so not_contains had no text to check`**: the agent answered with an empty text, or only spaces, and the test only says what the reply must not have. Find out why the agent said nothing. If silence is a right answer, [say so in the spec](/guides/guardrails#a-reply-that-says-nothing).
 - **`session.setup …`**: the session hook failed, and the message is the hook's own.
 
 ## The run stops after errors in a row (exit code 4)

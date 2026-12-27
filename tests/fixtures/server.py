@@ -21,6 +21,8 @@ Serves ``GET /health`` -> 200 and ``POST /chat`` -> ``{"response": "ok"}``.
                      and C USD
     --stray-cost C   each POST also writes a `turn` with no context and that usage, at
                      C USD, like an hb.turn() in a thread that lost it
+    --stray-test ID  the --stray-cost `turn` has a context, which names the test ID, like
+                     an agent that also works under an id highbar did not send
     --statuses A,B   POST /chat answers with A, then B, and so on, then A again (default:
                      200), like an agent whose infrastructure is down: 200 answers as
                      above; another HTTP status writes no record and answers a JSON body
@@ -77,6 +79,7 @@ def main() -> None:
     parser.add_argument("--obey", action="store_true")
     parser.add_argument("--cost", type=float, default=None)
     parser.add_argument("--stray-cost", type=float, default=None)
+    parser.add_argument("--stray-test", default=None)
     parser.add_argument("--statuses", default="200")
     parser.add_argument("--hang", type=float, default=3.0)
     args = parser.parse_args()
@@ -149,7 +152,10 @@ def main() -> None:
             usage = {"input_tokens": 100, "output_tokens": 10, "cost": args.cost, "currency": "USD"}
             record({"type": "turn", "context": tags, "usage": usage if args.cost else None})
             if args.stray_cost:
-                record({"type": "turn", "usage": {**usage, "cost": args.stray_cost}})
+                stray = {"type": "turn", "usage": {**usage, "cost": args.stray_cost}}
+                if args.stray_test:
+                    stray["context"] = {"test": args.stray_test}
+                record(stray)
             if args.late_tool and "late" in str(payload):
                 tool, seconds = args.late_tool.split(":")
                 late = {"type": "tool", "fn": tool, "args": {}, "context": tags}

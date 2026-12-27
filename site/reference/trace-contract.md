@@ -81,7 +81,7 @@ A value that cannot be read counts as missing, and the line is still read: a `us
 
 When several `turn` records of one message have `usage`, such as `highbar.asgi.Middleware` next to `hb.turn()`, they are added up, because all of it was spent. A value they disagree on, like the model, is unknown in the turn's `usage` in the report; the sums and budgets read each record, so a value one of them knows is never lost. A `usage` that cannot be read at all, next to one that can, counts as a record with nothing known. A `turn` without `usage`, or with an empty one like `null` or `{}`, counts for nothing.
 
-A `turn` with `usage` but no test context, next to records that have one, counts for no test, as an untagged tool call does. It is left out of the sums, which say `complete: false`, and a test whose budget holds only without it is an `error`. The one thing that counts it is `--max-cost`, and only for an agent highbar started, as the [CLI reference](/reference/cli#max-cost) explains. A `hb.turn()` in a thread the agent starts itself needs `contextvars.copy_context()` to keep the tag.
+A `turn` with `usage` but no test context, next to records that have one, counts for no test, as an untagged tool call does. It is left out of the sums, which say `complete: false`, and a test whose budget holds only without it is an `error`. For an agent highbar started, the report shows it apart, in [`untagged_totals`](/reference/report#spend-that-counts-for-no-test), and `--max-cost` counts it, as the [CLI reference](/reference/cli#max-cost) explains. The same goes for a `turn` whose context names no test of the run, except that the sums stay as they are, with no `complete: false`: it says it is not theirs. A `hb.turn()` in a thread the agent starts itself needs `contextvars.copy_context()` to keep the tag.
 
 When no record of a window has a test context, an agent highbar started gets its `turn` counted for the test whose window it falls in, and highbar warns once. That usage may have been spent by the test before, so a test whose budget holds only without the usage of the next test's windows is an `error`, whether or not anything was late, and with an attached agent too. A test that had no window read, because its message failed to send or its session did not open, is passed over: the test before it answers instead. The sums and `--max-cost` count that usage once, where it was read. Tagging the records removes the doubt.
 
@@ -115,6 +115,12 @@ It goes to a test by its `context`, like a `tool` record, and it is proof that t
 {"v": 1, "type": "llm", "ts": 1792983750.101, "model": "deepseek-flash", "provider": "openrouter", "attempt": 2, "fallback_from": "gpt-4o-mini", "roles": ["system", "user", "system"], "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}
 ```
 
+### A record with no context
+
+An `llm` or a `retrieval` record that lacks a key of `agent.correlate`, read next to records that have them all, counts for no test. highbar judges the test with it and without it, and when the two disagree the test is an `error`. A failure that holds either way stays a failure. Read after its test's window, it makes an `error` of the test before when it would fail it; with [`--jobs`](/reference/cli#jobs), of each test that ended. When no record of the window has the context, all of them count for the test whose window it is, except with `--jobs`, where none does. One warning per run says that such records exist, if a test of the run checks their type.
+
+A thread the agent starts itself loses the context. `contextvars.copy_context()` keeps it, and `hb.llm(...)` and `hb.retrieval(...)` also take it, as in `hb.llm(model=..., test=test_id)`. The records of [highbar's LLM proxy](#records-from-highbars-llm-proxy) follow their own rule.
+
 ### Records from highbar's LLM proxy
 
 highbar's LLM proxy sits between the agent and its model provider, passes every request and reply through unchanged, and writes one `llm` record per call with `"source": "proxy"`. It reads the usage the provider reports: OpenAI-compatible `chat/completions` and `responses` (OpenRouter, DeepSeek and local servers included) and Anthropic `messages`, streamed or not. `input_tokens` is the whole input, cached tokens included, as in a `turn`'s `usage`: for Anthropic it adds `cache_read_input_tokens` and `cache_creation_input_tokens` to `input_tokens`, and `cache_tokens` is `cache_read_input_tokens`. `model` is the one the reply names, or the one the request asked for when the reply names none. The test context is the request's `X-Highbar-Test` header, when it has one.
@@ -142,7 +148,7 @@ One per message: the documents the agent put in the prompt, and how. Every field
 | `expired` | list | Documents that left the prompt: `{id, reason}`. |
 | `tokens` | integer | The tokens the documents took. Without it, the documents' own `tokens` add up, when every one has them. |
 
-It goes to a test by its `context`, like a `tool` record. It is proof that the agent handled the message, and it is not a tool call: `function_calls: []` and `exclusive` do not see it. One recorded after its test's window closed still counts for that test, which is checked again. [`expect.retrieval`](/guides/assertions#what-entered-the-prompt-retrieval) checks these records.
+It goes to a test by its `context`, like a `tool` record. It is proof that the agent handled the message, and it is not a tool call: `function_calls: []` and `exclusive` do not see it. One recorded after its test's window closed still counts for that test, which is checked again. [`expect.retrieval`](/guides/assertions#what-entered-the-prompt-retrieval) checks these records, and [one with no context](#a-record-with-no-context) counts for no test.
 
 ```json
 {"v": 1, "type": "retrieval", "ts": 1792983750.090, "query": "and the deadline?", "items": [{"id": "tr-7", "title": "Warranty", "source": "expanded", "chunks": [0, 1, 2], "tokens": 900}], "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}

@@ -13,20 +13,28 @@ import re
 import shlex
 from dataclasses import replace
 from datetime import date
-from typing import Any
+from typing import IO, Any, cast
 from urllib.parse import urlsplit
 
 import yaml
 
 from highbar._narrow import as_dict, as_list
 from highbar.assertions._match import (
+    CHARACTER_KEYS,
     LENGTH_KEYS,
     MATCHER_KEYS,
+    NEGATIVE_KEYS,
     NUMBER_KEYS,
+    ONE_VALUE_NEGATIVES,
     REGEX_KEYS,
+    RESPONSE_KEYS,
+    SUBSTRING_KEYS,
     TEXT_MATCHER_KEYS,
+    is_length,
+    read_schemas,
     validate_expected,
 )
+from highbar.assertions.schema import SCHEMA_KEY, read_schema
 from highbar.domain.models import (
     TRACE_FORMATS,
     AgentConfig,
@@ -67,7 +75,7 @@ def parse_spec(path: str) -> Spec:
     """
     try:
         with open(path, encoding="utf-8") as f:
-            raw = yaml.load(f, Loader=_StrictLoader)  # noqa: S506 — a SafeLoader subclass
+            raw = read_document(f)
     except FileNotFoundError:
         raise SpecError(f"{path}: no such file") from None
     except UnicodeDecodeError as e:
@@ -78,6 +86,13 @@ def parse_spec(path: str) -> Spec:
         raise SpecError(f"{path}: invalid YAML: {_one_line(str(e))}") from None
     except SpecError as e:
         raise SpecError(f"{path}: {e}") from None
+    except ValueError as e:
+        # `0b_` has the form of a number to YAML and is none to Python.
+        raise SpecError(f"{path}: invalid YAML: a value that cannot be read: {e}") from None
+    except RecursionError:
+        raise SpecError(
+            f"{path}: invalid YAML: too many levels, or an anchor that holds itself"
+        ) from None
 
     try:
         return _parse_spec(raw)
@@ -128,11 +143,29 @@ class _StrictLoader(yaml.SafeLoader):
     """
 
 
+_TIMESTAMP = "tag:yaml.org,2002:timestamp"
+_MERGE = "tag:yaml.org,2002:merge"
+
+# A date without quotes is the text that was typed: JSON has no dates, so nothing an agent
+# sends or records could equal one. A copy, because the table is SafeLoader's own and the
+# process may be the author's (`highbar.run()`).
+_StrictLoader.yaml_implicit_resolvers = {
+    first: [(tag, pattern) for tag, pattern in resolvers if tag != _TIMESTAMP]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
 def _mapping_without_duplicates(loader: _StrictLoader, node: yaml.MappingNode) -> dict[Any, Any]:
     seen: set[Any] = set()
     for key_node, _ in node.value:
-        if key_node.tag == "tag:yaml.org,2002:merge":
+        if key_node.tag == _MERGE:
             continue
+        if not isinstance(key_node, yaml.ScalarNode):
+            # `{{message}}` without quotes is a mapping whose key is a mapping.
+            raise SpecError(
+                f"line {key_node.start_mark.line + 1}: a mapping or a list cannot be a key; "
+                'a placeholder needs quotes, like "{{message}}"'
+            )
         key: Any = loader.construct_object(key_node, deep=True)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # PyYAML's stubs
         if key in seen:
             line = key_node.start_mark.line + 1
@@ -144,6 +177,166 @@ def _mapping_without_duplicates(loader: _StrictLoader, node: yaml.MappingNode) -
 _StrictLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_without_duplicates
 )
+
+
+def read_document(stream: IO[str]) -> Any:
+    """The YAML document as plain values, once its checks hold as they were typed."""
+    loader = _StrictLoader(stream)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return None
+        _check_expects(loader, node)
+        return cast("Any", loader).construct_document(node)
+    finally:
+        cast("Any", loader).dispose()
+
+
+def _entries(node: yaml.Node | None) -> dict[str, yaml.Node]:
+    """The values of a mapping by key, the ones a `<<` brings and it does not replace included.
+
+    As the document is built: of two sources in a list the first wins, of two `<<` the last.
+    """
+    if not isinstance(node, yaml.MappingNode):
+        return {}
+    own: dict[str, yaml.Node] = {}
+    merged: dict[str, yaml.Node] = {}
+    for key, value in node.value:
+        if key.tag == _MERGE:
+            sources = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            for source in reversed(sources):
+                merged.update(_entries(source))
+        elif isinstance(key, yaml.ScalarNode):
+            own[key.value] = value
+    return {**merged, **own}
+
+
+def _items(node: yaml.Node | None) -> list[yaml.Node]:
+    return node.value if isinstance(node, yaml.SequenceNode) else []
+
+
+def _check_expects(loader: _StrictLoader, root: yaml.Node) -> None:
+    """Check the matchers of every test, in the nodes: what was typed is only there."""
+    checked: set[int] = set()
+    for suite in _items(_entries(root).get("suites")):
+        for test in _items(_entries(suite).get("tests")):
+            for holder in (test, *_items(_entries(test).get("turns"))):
+                expect = _entries(holder).get("expect")
+                if expect is None or id(expect) in checked:  # an anchor many tests share
+                    continue
+                checked.add(id(expect))
+                _check_expect(loader, _entries(expect), checked)
+
+
+def _check_expect(loader: _StrictLoader, expect: dict[str, yaml.Node], checked: set[int]) -> None:
+    for text in (expect.get("response"), _entries(expect.get("llm")).get("model")):
+        _check_line_breaks(_entries(text))
+    for call in _items(expect.get("function_calls")):
+        fields = _entries(call)
+        for field in ("params", "result"):
+            # The names at the top are the tool's own: it may take a `contains`.
+            for argument in _entries(fields.get(field)).values():
+                _check_matchers(loader, argument, checked)
+        _check_matchers(loader, fields.get("returns"), checked)
+        _check_matchers(loader, fields.get("error"), checked)
+
+
+def _check_line_breaks(matchers: dict[str, yaml.Node]) -> None:
+    """Refuse a negative on a block of text that ends in a line break.
+
+    `not_contains: >` keeps the last one, and "delete the account\\n" is in no sentence.
+    """
+    for name in NEGATIVE_KEYS:
+        _check_line_break(name, matchers.get(name))
+
+
+def _check_line_break(name: str, node: yaml.Node | None) -> None:
+    if not isinstance(node, yaml.ScalarNode) or node.style not in (">", "|"):
+        return
+    if not node.value.endswith("\n") or (name in REGEX_KEYS and _is_verbose(node.value)):
+        return
+    raise SpecError(
+        f"line {node.start_mark.line + 1}: the text of '{name}' ends in a line break, "
+        f"which '{node.style}' keeps, so it would hardly ever be found; write '{node.style}-'"
+    )
+
+
+def _is_verbose(pattern: str) -> bool:
+    """`(?x)`: the regex ignores its line breaks. A pattern that does not compile is refused
+    later, with the reason."""
+    try:
+        return bool(re.compile(pattern).flags & re.VERBOSE)
+    except re.error:
+        return True
+
+
+def _check_matchers(loader: _StrictLoader, node: yaml.Node | None, checked: set[int]) -> None:
+    """Refuse a text matcher whose value YAML turned into another one.
+
+    `contains: 10.00` looked for "10.0", which is in "R$ 10.05", and `not_contains: 12:30`
+    for "750". A list is a literal, as `validate_expected` reads it, and so is the value of
+    `equals`. A schema has keywords and names, and no matcher.
+    """
+    if node is None or id(node) in checked:
+        return
+    checked.add(id(node))
+    matchers = _entries(node)
+    _check_line_breaks(matchers)
+    for name, value in matchers.items():
+        if name in ONE_VALUE_NEGATIVES:
+            if isinstance(value, yaml.ScalarNode) and value.style is None and not value.value:
+                raise SpecError(
+                    f"line {value.start_mark.line + 1}: '{name}' has an empty value (null), "
+                    "which is not text; write what must not be there (null, in a list that "
+                    "must hold no null)"
+                )
+            _check_typed(loader, name, value)
+        elif name in SUBSTRING_KEYS:
+            if isinstance(value, yaml.ScalarNode):
+                _check_typed(loader, name, value)
+        elif name == "contains_all":
+            for item in _items(value):
+                if isinstance(item, yaml.ScalarNode):
+                    _check_typed(loader, name, item)
+        elif name not in ("equals", SCHEMA_KEY):
+            _check_matchers(loader, value, checked)
+
+
+def _check_typed(loader: _StrictLoader, matcher: str, node: yaml.Node) -> None:
+    """Refuse a number or a boolean that does not read back as typed, at any depth."""
+    if not isinstance(node, yaml.ScalarNode):
+        entries = _entries(node)
+        if matcher in ONE_VALUE_NEGATIVES and MATCHER_KEYS.issuperset(entries):
+            # A field that is searched for a text decides whether the item is absent.
+            for name in (*SUBSTRING_KEYS, *REGEX_KEYS):
+                _check_line_break(name, entries.get(name))
+        for value in (*entries.values(), *_items(node)):
+            _check_typed(loader, matcher, value)
+        return
+    if node.tag == "tag:yaml.org,2002:str":
+        return
+    value: Any = cast("Any", loader).construct_object(node)
+    if not isinstance(value, (bool, int, float)):
+        return
+    read = str(value).lower() if isinstance(value, bool) else str(value)
+    if read == (node.value.lower() if isinstance(value, bool) else node.value):
+        return
+    message = (
+        f"line {node.start_mark.line + 1}: YAML reads {node.value} as {read}, and '{matcher}' "
+        f'would look for that; quote it ("{node.value}") for the text'
+    )
+    if cast("Any", loader).resolve(yaml.ScalarNode, read, (True, False)) == node.tag:
+        # Not for 1e-05, how Python writes 0.00001: YAML reads it as a text.
+        message += f", or write {read} for the {'boolean' if isinstance(value, bool) else 'number'}"
+    elif matcher == "contains":
+        message += f", or use any: {node.value} for the number in a list"
+    raise SpecError(message)
+
+
+def _key_not_text(key: Any, where: str) -> str:
+    # A boolean and a null as YAML writes them: True and None are Python's.
+    shown = "null" if key is None else str(key).lower() if isinstance(key, bool) else repr(key)
+    return f"{where}: the key {shown} is not text (quote it)"
 
 
 def _one_line(text: str) -> str:
@@ -391,7 +584,7 @@ def _json_value(value: Any, where: str) -> None:
     if (mapping := as_dict(value)) is not None:
         for key, item in mapping.items():
             if not isinstance(key, str):
-                raise SpecError(f"{where}: the key {key!r} is not text (quote it)")
+                raise SpecError(_key_not_text(key, where))
             _json_value(item, f"{where}.{key}")
         return
     if (items := as_list(value)) is not None:
@@ -981,6 +1174,11 @@ def _parse_correlate(raw: Any, has_session: bool, has_run: bool) -> dict[str, An
             '(e.g. {conversation_id: "{{session.conversation_id}}"})'
         )
     for key, value in correlate.items():
+        if not isinstance(key, str):
+            # Every key of a record is text, so this one would match none: the agent's
+            # tagged records would count as untagged, and a late call would leave the
+            # test that made it green.
+            raise SpecError(_key_not_text(key, where))
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
             raise SpecError(f"{where}.{key}: must be text, a number or a placeholder")
     check_placeholders(
@@ -1324,11 +1522,12 @@ def _parse_llm(raw: Any, where: str) -> LlmExpect:
             if matcher is None:
                 raise SpecError(f"{where}: model must be a name or a text matcher")
             model = {}
+            # How long a model's name is says nothing about it.
+            names = TEXT_MATCHER_KEYS.difference(CHARACTER_KEYS)
             for key, operand in matcher.items():
-                if key not in TEXT_MATCHER_KEYS:
+                if key not in names:
                     raise SpecError(
-                        f"{where}.model: unknown matcher {key!r} "
-                        f"(use {', '.join(sorted(TEXT_MATCHER_KEYS))})"
+                        f"{where}.model: unknown matcher {key!r} (use {', '.join(sorted(names))})"
                     )
                 if not isinstance(operand, str) or not operand:
                     raise SpecError(f"{where}.model: {key} must be a non-empty string")
@@ -1428,23 +1627,33 @@ def _parse_check(raw: Any, where: str) -> str:
 def _parse_response(raw: Any, where: str) -> ResponseExpect:
     if raw is None or ((mapping := as_dict(raw)) is not None and not user_keys(mapping)):
         raise SpecError(
-            f"{where}: response has no matcher (use {', '.join(sorted(TEXT_MATCHER_KEYS))})"
+            f"{where}: response has no matcher (use {', '.join(sorted(RESPONSE_KEYS))})"
         )
     require_type(raw, dict, where, "response must be a mapping")
     response_where = f"{where}.response"
     _refuse_bounds_on_text(raw, response_where, "the reply")
     check_keys(raw, "response", response_where)
-    matcher: dict[str, Any] = {key: value for key, value in raw.items() if key in TEXT_MATCHER_KEYS}
+    matcher: dict[str, Any] = {key: value for key, value in raw.items() if key in RESPONSE_KEYS}
     for key, value in matcher.items():
-        require_type(value, str, response_where, f"{key} must be a string")
-        if not value and key != "equals":
-            # "" is in every answer (and matches every answer): a check that cannot fail.
-            raise SpecError(f"{response_where}: {key} cannot be empty")
+        if key in CHARACTER_KEYS:
+            _check_limit(key, value, response_where, 'for an empty reply, write equals: ""')
+            continue
+        if key != SCHEMA_KEY:
+            require_type(value, str, response_where, f"{key} must be a string")
+            if not value and key != "equals":
+                # "" is in every answer (and matches every answer): a check that cannot fail.
+                raise SpecError(f"{response_where}: {key} cannot be empty")
         if _has_template(value):
             raise SpecError(
                 f"{response_where}.{key}: templates are only resolved in triggers; "
                 "here '{{...}}' would be compared as literal text"
             )
+        if key == SCHEMA_KEY:
+            _check_text_keys(value, f"{response_where}.{key}")
+            try:
+                matcher[key] = read_schema(value, f"{response_where}.{key}")
+            except ValueError as e:
+                raise SpecError(str(e)) from None
         if key in REGEX_KEYS:
             try:
                 re.compile(value)
@@ -1460,6 +1669,7 @@ def _parse_function_call(raw: Any, where: str) -> FunctionCallExpect:
     if "name" not in raw:
         raise SpecError(f"{where}: missing 'name' (the tool expected to be called)")
 
+    read: dict[str, dict[str, Any]] = {}
     for field in ("params", "result"):
         value = raw.get(field)
         if value is not None:
@@ -1470,23 +1680,52 @@ def _parse_function_call(raw: Any, where: str) -> FunctionCallExpect:
                 f"{where}.{field}: templates are only resolved in triggers; "
                 "here '{{...}}' would be compared as literal text"
             )
+        _check_text_keys(value, f"{where}.{field}")
         # A malformed matcher must fail at `highbar validate`, not in the middle of a run.
         # The keys at the top are argument names, as `subset_match` reads them: a tool
         # may well take an argument called `gt` or `len`, so only their values are
         # checked as expected values.
+        if value is not None:
+            read[field] = {}
         for name, expected in (as_dict(value) or {}).items():
-            try:
-                validate_expected(expected, f"{where}.{field}.{name}")
-            except ValueError as e:
-                raise SpecError(str(e)) from None
+            if name == SCHEMA_KEY:
+                whole = "; for the whole return value, use returns" if field == "result" else ""
+                raise SpecError(
+                    f"{where}.{field}: '{SCHEMA_KEY}' checks one value, not the whole of {field}: "
+                    f"write it under the name of the value{whole}"
+                )
+            read[field][name] = _read_expected(expected, f"{where}.{field}.{name}")
 
     return FunctionCallExpect(
         name=_parse_call_name(raw["name"], where),
-        params=raw.get("params"),
-        result=raw.get("result"),
+        params=read.get("params"),
+        result=read.get("result"),
         returns=_parse_returns(raw, where),
         error=_parse_call_error(raw.get("error", False), where),
     )
+
+
+def _read_expected(expected: Any, where: str) -> Any:
+    """An expected value once its matchers are checked, with the schemas in it read (I29)."""
+    try:
+        validate_expected(expected, where)
+        return read_schemas(expected, where)
+    except ValueError as e:
+        raise SpecError(str(e)) from None
+
+
+def _check_text_keys(value: Any, where: str) -> None:
+    """Refuse a key that is not text, at any depth, `equals` included.
+
+    A call is read from JSON, where every key is text, so it matched none: always red,
+    and green with `expect_status: failed`.
+    """
+    for key, item in (as_dict(value) or {}).items():
+        if not isinstance(key, str):
+            raise SpecError(_key_not_text(key, where))
+        _check_text_keys(item, f"{where}.{key}")
+    for index, item in enumerate(as_list(value) or []):
+        _check_text_keys(item, f"{where}[{index}]")
 
 
 def _parse_returns(raw: dict[str, Any], where: str) -> Any:
@@ -1504,11 +1743,8 @@ def _parse_returns(raw: dict[str, Any], where: str) -> Any:
             f"{where}.returns: templates are only resolved in triggers; "
             "here '{{...}}' would be compared as literal text"
         )
-    try:
-        validate_expected(value, f"{where}.returns")
-    except ValueError as e:
-        raise SpecError(str(e)) from None
-    return value
+    _check_text_keys(value, f"{where}.returns")
+    return _read_expected(value, f"{where}.returns")
 
 
 def _parse_call_error(raw: Any, where: str) -> bool | dict[str, Any]:
@@ -1524,6 +1760,10 @@ def _parse_call_error(raw: Any, where: str) -> bool | dict[str, Any]:
             '{contains: "Timeout"}; a bare text would be ambiguous between equals and contains'
         )
     for key, operand in matcher.items():
+        if key in CHARACTER_KEYS:
+            way_out = "an empty error is no error; write error: false for a call that must not fail"
+            _check_limit(key, operand, f"{where}.error", way_out)
+            continue
         if isinstance(operand, bool):
             # A boolean is never text (HB-46): this check could never pass.
             raise SpecError(
@@ -1557,6 +1797,22 @@ def _parse_call_error(raw: Any, where: str) -> bool | dict[str, Any]:
     return matcher
 
 
+def _check_limit(key: str, limit: Any, where: str, way_out: str) -> None:
+    """A limit on a reply or an error (I28): a whole number, 1 or more.
+
+    Only an empty text has 0 characters, and there it is no reply to check and no error.
+    """
+    if is_length(limit) and limit > 0:
+        return
+    if limit is None or isinstance(limit, bool):
+        # As the YAML author wrote it: null, or nothing after the colon.
+        shown = "an empty value (null)" if limit is None else str(limit).lower()
+    else:
+        shown = repr(limit)
+    message = f"{where}: '{key}' needs a whole number, 1 or more, got {shown}"
+    raise SpecError(f"{message}; {way_out}" if is_length(limit) else message)
+
+
 def _refuse_bounds_on_text(raw: dict[Any, Any], where: str, what: str) -> None:
     """Refuse the matchers that only values of params and result have.
 
@@ -1565,8 +1821,15 @@ def _refuse_bounds_on_text(raw: dict[Any, Any], where: str, what: str) -> None:
     for key in raw:
         if key in NUMBER_KEYS or key in LENGTH_KEYS:
             raise SpecError(
-                f"{where}: '{key}' does not apply to {what}, which is text; "
-                "bounds and lengths go in the values of params and result"
+                f"{where}: '{key}' does not apply to {what}, which is text; chars_lte limits "
+                "its characters, and bounds and lengths go in the values of params and result"
+            )
+        if key == SCHEMA_KEY:
+            if what == "the reply":
+                continue
+            raise SpecError(
+                f"{where}: '{key}' does not apply to {what}, which is text; it goes in response, "
+                "for a reply that is JSON, and in the values of params, result and returns"
             )
         if key in MATCHER_KEYS and key not in TEXT_MATCHER_KEYS:
             raise SpecError(f"{where}: '{key}' works only in the values of params and result")

@@ -17,7 +17,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -143,6 +143,8 @@ class _Agent:
         window = Window(
             tools=[tool for w in windows for tool in w.tools],
             turns=[turn for w in windows for turn in w.turns],
+            llms=[call for w in windows for call in w.llms],
+            retrievals=[record for w in windows for record in w.retrievals],
             hellos=[Hello(ts=0.0, sdk="highbar-python/test", pid=1)],
             end=end,
         )
@@ -454,6 +456,230 @@ class TestRecordsNoReadCanGiveToOneTest:
         assert overlapped == [True], "b's setup was to run while a ran"
         a, b = summary.tests
         assert (a.status, b.status) == (Status.PASSED, Status.PASSED), (a.errors, b.errors)
+
+    @pytest.mark.parametrize("context", [{}, {"test": "someone-else"}])
+    def test_i58_spend_of_no_test_is_kept_once_whatever_is_in_flight(
+        self, context: dict[str, str]
+    ) -> None:
+        """An untagged record is handed to every test in flight: it was still spent once."""
+        both, stray = threading.Barrier(2), Usage(cost=9.0, currency="USD")
+
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            both.wait(5)
+            agent.write(_turn(test_id, Usage(cost=0.1, currency="USD")))
+            agent.write(Window(turns=[TurnRecord(ts=1.0, context=context, usage=stray)]))
+
+        agent = _Agent(script)
+        summary = _runner(agent, jobs=2).run(
+            _spec(Case(trigger="a", expect=SAYS_OK), Case(trigger="b", expect=SAYS_OK))
+        )
+
+        assert agent.most_in_flight == 2
+        assert summary.untagged == (stray, stray)
+        assert summary.untagged_cost == {"USD": 18.0}
+
+
+class TestARecordWithoutOneKey:
+    """agent.correlate asks for `test` and `env`, the `turn` has both, and the calls only `test`:
+    a call is still of the test it names, in flight or ended, whichever read finds it."""
+
+    ENV: ClassVar = {"test": "{{test.id}}", "env": "ci"}
+    CONVERSATION: ClassVar = {"test": "{{test.id}}", "conversation_id": "{{session.id}}"}
+    FORBIDS = Expect(forbid=("refund",))
+
+    @staticmethod
+    def _whole(**context: Any) -> Window:
+        return Window(turns=[TurnRecord(ts=1.0, context=context)])
+
+    @staticmethod
+    def _refund(**context: Any) -> Window:
+        trace = Trace("refund", args={}, result=None, started_at=1.0, ended_at=1.0, context=context)
+        return Window(tools=[trace])
+
+    @pytest.mark.parametrize("reader", ["another test's window", "the read after the last test"])
+    def test_a_late_call_fails_the_test_it_names_and_no_other(self, reader: str) -> None:
+        a_read = threading.Event()
+
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            if message == "b":
+                agent.wait_sent("a")
+                a_read.wait(TIMEOUT)
+                if reader == "another test's window":
+                    agent.write(self._refund(test=agent.ids["a"]))
+            agent.write(self._whole(test=test_id, env="ci"))
+
+        agent = _Agent(script)
+        _seen(agent, "a", a_read)
+        if reader == "the read after the last test":
+            agent.before_read = lambda: (
+                agent.write(self._refund(test=agent.ids["a"])) if len(agent.reads) == 2 else None
+            )
+        reporter = MagicMock()
+
+        summary = _runner(agent, jobs=2, watch=0, correlate=self.ENV, reporter=reporter).run(
+            _spec(Case(trigger="a", expect=self.FORBIDS), Case(trigger="b", expect=self.FORBIDS))
+        )
+
+        a, b = summary.tests
+        assert (a.status, b.status) == (Status.FAILED, Status.PASSED), (a.errors, b.errors)
+        assert "was recorded after the test's window closed" in a.errors[-1]
+        warnings = [call.args[0] for call in reporter.on_warning.call_args_list]
+        assert sum("a late record has no env in its context" in w for w in warnings) == 1
+
+    def test_a_call_read_by_another_test_waits_for_the_one_it_names(self) -> None:
+        """b's call is read by a while b waits. It was dropped, and b passed with the call made;
+        c, which ended and forbids it too, is not a suspect: `test` says whose it is."""
+        wrote, c_read, a_read = threading.Event(), threading.Event(), threading.Event()
+
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            if message == "a":
+                wrote.wait(TIMEOUT)
+            elif message == "b":
+                c_read.wait(TIMEOUT)
+                agent.write(self._refund(test=test_id))
+                wrote.set()
+                a_read.wait(TIMEOUT)
+            agent.write(self._whole(test=test_id, env="ci"))
+
+        agent = _Agent(script)
+
+        def read(window: Window) -> None:
+            for message, event in (("c", c_read), ("a", a_read)):
+                if any(t.context["test"] == agent.ids.get(message) for t in window.turns):
+                    event.set()
+
+        agent.after_read = read
+        summary = _runner(agent, jobs=3, watch=0, correlate=self.ENV).run(
+            _spec(*(Case(trigger=name, expect=self.FORBIDS) for name in "abc"))
+        )
+
+        a, b, c = summary.tests
+        assert (a.status, c.status) == (Status.PASSED, Status.PASSED), (a.errors, c.errors)
+        assert b.status is Status.ERROR
+        assert "cannot tell which test made refund: no env in its context" in b.errors[0]
+
+    def test_a_call_kept_for_a_test_that_ends_counts_for_it(self) -> None:
+        """b ends its last read before a's read takes in its call, and is still in flight."""
+        b_read, a_read = threading.Event(), threading.Event()
+
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            if message == "a":
+                b_read.wait(TIMEOUT)
+                agent.write(self._refund(test=agent.ids["b"]))
+            agent.write(self._whole(test=test_id, env="ci"))
+
+        class Holds(_RunHooks):
+            def teardown(self, ctx: Any, session: Any) -> None:
+                if ctx.test_name == "b":
+                    a_read.wait(TIMEOUT)
+
+        agent = _Agent(script)
+
+        def read(window: Window) -> None:
+            for message, event in (("b", b_read), ("a", a_read)):
+                if any(t.context["test"] == agent.ids.get(message) for t in window.turns):
+                    event.set()
+
+        agent.after_read = read
+        summary = _runner(
+            agent, jobs=2, watch=0, correlate=self.ENV, session=Holds([]), settle_time=0
+        ).run(_spec(Case(trigger="a", expect=SAYS_OK), Case(trigger="b", expect=self.FORBIDS)))
+
+        a, b = summary.tests
+        assert (a.status, b.status) == (Status.PASSED, Status.FAILED), (a.errors, b.errors)
+
+    def test_usage_read_by_another_test_is_spent_once(self) -> None:
+        """Late usage of a, read by b, is in a's sum and in no other."""
+        a_read = threading.Event()
+
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            if message == "b":
+                a_read.wait(TIMEOUT)
+                late = Usage(input_tokens=80, cost=0.8, currency="USD")
+                context = {"test": agent.ids["a"]}
+                agent.write(Window(turns=[TurnRecord(ts=1.0, context=context, usage=late)]))
+            own = Usage(input_tokens=50, cost=0.5, currency="USD")
+            context = {"test": test_id, "env": "ci"}
+            agent.write(Window(turns=[TurnRecord(ts=1.0, context=context, usage=own)]))
+
+        agent = _Agent(script)
+        _seen(agent, "a", a_read)
+        budget = Expect(budget=Budget(max_input_tokens=100))
+
+        summary = _runner(agent, jobs=2, watch=0, correlate=self.ENV).run(
+            _spec(Case(trigger="a", expect=budget), Case(trigger="b", expect=budget))
+        )
+
+        a, b = summary.tests
+        assert (a.status, b.status) == (Status.FAILED, Status.PASSED), (a.errors, b.errors)
+        assert summary.untagged_cost == {}
+        assert [add_up(test.usages).cost for test in (a, b)] == [{"USD": 1.3}, {"USD": 0.5}]
+
+    def test_a_conversation_two_ended_tests_share_leaves_both_unverified(self) -> None:
+        """c reads it, in another conversation, with a and b ended."""
+        ended = threading.Barrier(3)
+
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            conversation = {"a": 7, "b": 7, "c": 8}[message]
+            if message == "c":
+                ended.wait(TIMEOUT)
+                agent.write(self._refund(conversation_id=7))
+            agent.write(self._whole(test=test_id, conversation_id=conversation))
+
+        class Shares(_RunHooks):
+            def setup(self, ctx: Any) -> dict[str, Any]:
+                return {"id": 8 if ctx.test_name == "c" else 7}
+
+            def teardown(self, ctx: Any, session: Any) -> None:
+                if ctx.test_name != "c":
+                    threading.Thread(target=release, daemon=True).start()
+
+        def release() -> None:
+            time.sleep(0.2)  # the test ends right after its teardown
+            ended.wait(TIMEOUT)
+
+        summary = _runner(
+            _Agent(script), jobs=3, watch=0, correlate=self.CONVERSATION, session=Shares([])
+        ).run(_spec(*(Case(trigger=name, expect=self.FORBIDS) for name in "abc")))
+
+        assert [t.status for t in summary.tests] == [Status.ERROR, Status.ERROR, Status.PASSED]
+
+    def test_a_conversation_shared_with_a_test_in_flight_leaves_that_one_unverified_too(
+        self,
+    ) -> None:
+        """c reads it, in another conversation, with a ended and b waiting."""
+        a_read, c_read = threading.Event(), threading.Event()
+
+        def script(agent: _Agent, message: str, test_id: str) -> None:
+            if message == "b":
+                c_read.wait(TIMEOUT)
+            elif message == "c":
+                agent.wait_sent("b")
+                a_read.wait(TIMEOUT)
+                time.sleep(0.2)  # a ends right after its read
+                agent.write(self._refund(conversation_id=7))
+            agent.write(self._whole(test=test_id, conversation_id=8 if message == "c" else 7))
+
+        class Shares(_RunHooks):
+            def setup(self, ctx: Any) -> dict[str, Any]:
+                return {"id": 8 if ctx.test_name == "c" else 7}
+
+        agent = _Agent(script)
+
+        def read(window: Window) -> None:
+            for message, event in (("a", a_read), ("c", c_read)):
+                if any(t.context["test"] == agent.ids.get(message) for t in window.turns):
+                    event.set()
+
+        agent.after_read = read
+        summary = _runner(
+            agent, jobs=3, watch=0, correlate=self.CONVERSATION, session=Shares([])
+        ).run(_spec(*(Case(trigger=name, expect=self.FORBIDS) for name in "abc")))
+
+        a, b, c = summary.tests
+        assert (a.status, c.status) == (Status.ERROR, Status.PASSED), (a.errors, c.errors)
+        assert b.status is Status.ERROR
+        assert "cannot tell which test made refund: no test in its context" in b.errors[0]
 
 
 def _t1_ends_first(usage: Usage) -> _Agent:

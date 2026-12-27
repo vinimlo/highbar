@@ -85,6 +85,8 @@ These are errors, never a reply checked as empty text:
 - no reply within `timeout` milliseconds (60000 by default; a reply that trickles in counts as a whole);
 - a body over 10 MB.
 
+A reply value that is `""`, or only spaces, is checked as the text it is, except by a test that only says what the reply must not have. That test is an `error` too, since there was [no text to check](/guides/guardrails#a-reply-that-says-nothing).
+
 ## Before and after the run
 
 To compare variants on the same bot, something has to change before the run and be put back after it: a feature flag, a fixture, a model setting. `agent.run` holds a `setup` that runs once, before the agent starts, and a `teardown` that runs once, after the agent stops:
@@ -240,8 +242,16 @@ An agent that exports OpenTelemetry spans is matched by trace id instead: see [O
 
 A test counts the trace records whose `context` matches `agent.correlate`. The default, <code v-pre>{test: "{{test.id}}"}</code>, matches the test id that `highbar.asgi.Middleware` and `hb.turn()` put in every record. When the test id cannot reach the code that records the calls, correlate on what can, like the conversation the session opened (as above).
 
+With more than one key, a record must have them all to be proof of what its test did. A late record, read after its test's window closed, still counts with only some of them:
+
+- it has a <code v-pre>{{test.id}}</code>, or a <code v-pre>{{session.*}}</code> value that no other test has: it counts for that test, and a warning names the key that is missing. Write that key in the records, or take it out of `agent.correlate`;
+- it has a value that several tests have, like a conversation they share: it could be of any of them, so each one that ended and that it would fail is an `error`. Read while another of them runs, in a window where no record has every key, it counts for the one that runs, with a warning;
+- one of its keys has another value, like `env: staging` where the spec asks for `env: ci`: it is not of that test.
+
 In attach mode, a test that checks tool calls needs at least one record of its own. Without it, the test is an `error` that says what was read:
 
 - nothing was written while the test ran;
 - the records read carry no context, so they cannot be told from other traffic;
-- the records carry context, but not the keys of `agent.correlate`.
+- the records carry context, but not the keys of `agent.correlate`. If one has the value the spec looks for under another key, the message names it.
+
+With `agent.start`, highbar reads a trace file of its own, and records without the keys count for the test whose window they fall in, with a warning. A late one that has a test's id under another key counts for that test.

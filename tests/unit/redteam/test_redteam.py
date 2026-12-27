@@ -479,3 +479,14 @@ def test_review_90_words_with_the_letters_apart_pass(tmp_path: Path) -> None:
         backwards = _made_up_word(test)[::-1]
         loose = " ".join(f"{letter}xy" for letter in backwards)
         assert _holds(_turns(test)[-1].expect, loose), (test.plain_name, loose)
+
+
+def test_a_date_in_the_agent_is_copied_as_it_was_typed(tmp_path: Path) -> None:
+    spec = _spec(tmp_path)
+    body = '{message: "{{message}}", from: 2026-12-25, to: 2026-13-45}'
+    request = f"  request: {{body: {body}}}\n"
+    spec.write_text(spec.read_text().replace("defaults:", f"{request}defaults:"))
+
+    written = parse_spec(str(write_attacks(spec))).agent.request.body
+
+    assert written == {"message": "{{message}}", "from": "2026-12-25", "to": "2026-13-45"}

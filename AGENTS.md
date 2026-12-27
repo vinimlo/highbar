@@ -6,7 +6,7 @@ highbar runs evals for AI agents that behave like tests. A YAML spec says what t
 
 ## Stack
 
-Python ≥ 3.11, uv, typer + rich (CLI), httpx, pyyaml, pytest, ruff, pyright (strict on `src`). The SDK (`import highbar`, `highbar.sdk`, `highbar.asgi`) loads only the standard library, so it can live in an agent's production image.
+Python ≥ 3.11, uv, typer + rich (CLI), httpx, pyyaml, jsonschema, pytest, ruff, pyright (strict on `src`). The SDK (`import highbar`, `highbar.sdk`, `highbar.asgi`) loads only the standard library, so it can live in an agent's production image.
 
 ## Commands
 
@@ -50,6 +50,7 @@ src/highbar/
 │   ├── run_spec.py               # one spec against its agent (CLI and api)
 │   ├── runner.py                 # executions, windows, late calls, runs
 │   ├── observation.py            # which records belong to a test
+│   ├── records.py                # llm and retrieval records: a test's own, and untagged ones
 │   ├── runs.py                   # runs and min_pass
 │   ├── usage.py, prices.json     # tokens and cost: prices, sums per level, budgets
 │   ├── streak.py                 # --max-errors: errors in a row for one cause
@@ -57,7 +58,7 @@ src/highbar/
 │   ├── session.py                # session hooks (commands or Python)
 │   └── secrets.py                # ${VAR} values masked in every message
 ├── adapters/              # subprocess_adapter.py, attached.py, http_client.py, file_collector.py, ports.py
-├── assertions/            # function_calls.py, response.py, _match.py
+├── assertions/            # function_calls.py, response.py, _match.py, schema.py (JSON Schema)
 ├── variations/            # LLM paraphrases of a trigger, cached in a committed JSON file
 ├── redteam.py             # highbar redteam: a spec of attacks, judged by a split code word
 ├── reporters/             # terminal.py, json_report.py, report.schema.json
@@ -70,6 +71,14 @@ tests/
 ├── docs/                  # every spec in README.md and site/ is validated; the quick start runs
 └── fixtures/server.py     # a stand-in agent with switches for each failure mode
 ```
+
+## Before calling a behavior a defect
+
+- Search `site/guides`, `site/reference/cli.md` and the CHANGELOG for it, with the user's words and their synonyms, and run the existing commands on the case. If it is documented, what is left is a design choice for the maintainer, not a defect.
+
+## One suite per machine
+
+- `examples/trace-contract/agent.py` listens on the fixed port 8733, so two suites at once on the same machine fail `tests/integration/test_contract_only.py`. Run one at a time, and run it alone before calling that failure a regression.
 
 ## Conventions
 

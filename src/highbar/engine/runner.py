@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import difflib
+import heapq
 import inspect
 import json
 import keyword
 import math
+import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from highbar.adapters import file_collector, subprocess_adapter
 from highbar.adapters.file_collector import TraceFormatError
@@ -26,10 +28,7 @@ from highbar.assertions.function_calls import (
     unrecorded_returns,
     untimed_calls,
 )
-from highbar.assertions.llm import check_llm
-from highbar.assertions.records import RecordNotObserved
-from highbar.assertions.response import truncate
-from highbar.assertions.retrieval import check_retrieval
+from highbar.assertions.response import no_text_to_check, truncate
 from highbar.domain.models import (
     BUDGET_EXCEEDED,
     REPEATED_ERRORS,
@@ -72,6 +71,7 @@ from highbar.engine.observation import (
     same_value,
 )
 from highbar.engine.placeholders import PlaceholderError, Values, render
+from highbar.engine.records import KINDS, PROXY, Doubt, Kind, Read, Reads, judge
 from highbar.engine.runs import against_expected, phrasing_status, resolve_runs
 from highbar.engine.secrets import redact, redact_value
 from highbar.engine.session import SessionContext, SessionError, SessionHooks
@@ -91,9 +91,6 @@ from highbar.engine.usage import (
     turn_usage,
 )
 from highbar.sdk import Highbar
-
-# agent.llm_proxy (HB-30): the `source` of the records highbar's proxy writes.
-PROXY = "proxy"
 
 BYPASS_WARNING = (
     "'{test}': the agent's `turn` reports {agent}, more than the {proxy} the LLM proxy saw "
@@ -117,6 +114,19 @@ NO_CONTEXT_WARNING = (
     "some tool calls carry {untagged}, so each counts for the test whose window it falls "
     "in, and a call that ends after the response can land in the next test; {hint}; "
     "{thread}"
+)
+
+# Unless the context has a test's id under another key: a late record is of the test it names.
+OTHER_KEY_WARNING = (
+    "a late record carries {untagged}, and in its context {meant}, so it counts for the test it "
+    "names; name one key in both, agent.correlate and the records"
+)
+
+# Or has only some of the keys, and one of them is enough to say whose it is.
+MISSING_KEY_WARNING = (
+    "a late record has no {lacking} in its context, but its {known} names '{test}', so it counts "
+    "for that test; write {lacking} in the context of the records, or take {lacking} out of "
+    "agent.correlate"
 )
 
 # The same for usage: nothing ties a `turn` to its test, so the test before answers for it too.
@@ -145,6 +155,16 @@ UNATTRIBUTED_WARNING = (
     "they would change is an error; {hint}; {thread}"
 )
 
+# The same for the records beyond tool calls, in a run with a test that checks their kind.
+UNATTRIBUTED_RECORDS_WARNING = (
+    "some {what} carry {untagged}, so they count for no test, and a test whose result "
+    "they would change is an error; {hint}; {thread}"
+)
+NO_CONTEXT_RECORDS_WARNING = (
+    "some {what} carry {untagged}, so each counts for the test whose window it falls "
+    "in, and one written after the response can land in the next test; {hint}; {thread}"
+)
+
 # The same for usage: a `turn` that lost its context is in no sum, and no budget passes on it.
 UNATTRIBUTED_USAGE_WARNING = (
     "some `turn` records with usage carry {untagged}, so they count for no test and the sums "
@@ -157,6 +177,13 @@ UNATTRIBUTED_USAGE_WARNING = (
 JOBS_NOT_OBSERVED = (
     "not observed: with --jobs, every record must carry agent.correlate (untagged records "
     "cannot be told apart); {hint}, or run with --jobs 1"
+)
+
+# Under OTLP the list is the user's word, and a span is its proof (HB-54).
+NEVER_SEEN_WARNING = (
+    "no span of {names} is in {path}, so {whose} guardrails rest on agent.traces.tools alone: "
+    "check that a call to {each} writes a span there (one from this run or an earlier one is "
+    "the proof)"
 )
 
 UNDECLARED_WARNING = (
@@ -262,10 +289,13 @@ class _Execution:
     expect: Expect | None = None  # of its last turn
     response: str = ""
     tools: list[Trace] = field(default_factory=list[Trace])
-    # Its records of the types beyond tool calls (HB-11, HB-3), as late ones add to them.
-    llms: list[LlmCall] = field(default_factory=list[LlmCall])
-    retrievals: list[Retrieval] = field(default_factory=list[Retrieval])
+    # Its records of the types beyond tool calls (HB-11, HB-3), and those with no context that
+    # may be its own, as late ones add to them.
+    records: Reads = field(default_factory=dict[str, Read])
     passed: bool = False
+    # Unverified only for a model call or a retrieval with no context: a late record of its own
+    # can still fail it, whoever made that one.
+    in_doubt: bool = False
     # No record of its own in a managed run: it rests on the agent highbar started being
     # the one that answered, which it may not be once that agent is gone (HB-43).
     on_faith: bool = False
@@ -419,13 +449,30 @@ def _is_default(correlate: Mapping[Any, Any]) -> bool:
     return [str(key) for key in correlate] == ["test"]
 
 
-def _untagged(correlate: Mapping[Any, Any], otlp: bool = False) -> str:
+def _lacking(correlate: Mapping[Any, Any], records: _Records) -> Mapping[Any, Any]:
+    """What to ask for of agent.correlate: the keys that some of ``records`` lack."""
+    lacking = {
+        key: value
+        for key, value in correlate.items()
+        if any(record.context.get(key) is None for record in records)
+    }
+    return lacking or correlate
+
+
+def _keys(correlate: Mapping[Any, Any]) -> str:
+    return ", ".join(str(key) for key in correlate)
+
+
+def _untagged(correlate: Mapping[Any, Any], otlp: bool = False, records: _Records = ()) -> str:
     """What untagged records lack, in the words of the spec's agent.correlate."""
     if otlp:
         return OTLP_UNTAGGED
+    lacking = _lacking(correlate, records)
+    if len(lacking) < len(correlate):
+        return f"no {_keys(lacking)} in their context"
     if _is_default(correlate):
         return "no test context"
-    return f"none of agent.correlate's keys ({', '.join(str(key) for key in correlate)})"
+    return f"none of agent.correlate's keys ({_keys(correlate)})"
 
 
 def _thread_hint(otlp: bool = False) -> str:
@@ -468,8 +515,45 @@ def _tag_hint(correlate: Mapping[Any, Any], otlp: bool = False) -> str:
     )
 
 
+_Record = TypeVar("_Record", Trace, TurnRecord, LlmCall, Retrieval)
+_Records = Sequence[Trace | TurnRecord | LlmCall | Retrieval]
+
+# What a value of agent.correlate that is of one execution comes from. A constant and
+# `{{run.*}}` are the same in all of them.
+_OF_ONE_EXECUTION = re.compile(r"\{\{\s*(?:test\.id|session\.)")
+_TEST_ID = re.compile(r"\{\{\s*test\.id")
+
+# A shorter value may be of anything: a conversation `7`, and a user or a version `7`.
+_NO_ACCIDENT = 16
+
+
+@dataclass(frozen=True)
+class _KeyMeant:
+    """A record has, under ``key``, the value agent.correlate looks for under ``name``."""
+
+    execution: _Execution
+    key: str
+    name: str
+
+    def __str__(self) -> str:
+        return f"'{self.key}' has the value '{self.name}' was to have"
+
+
+_MANY = ("their", "them")
+
+
 def _any_record(*windows: Window) -> bool:
     return any(w.tools or w.turns or w.llms or w.retrievals for w in windows)
+
+
+def _by_kind(window: Window) -> list[tuple[list[Any], Callable[[Window], list[Any]]]]:
+    """The records of ``window``, each list with how to find its like in another window."""
+    return [
+        (window.tools, lambda w: w.tools),
+        (window.turns, lambda w: w.turns),
+        (window.llms, lambda w: w.llms),
+        (window.retrievals, lambda w: w.retrievals),
+    ]
 
 
 def _merged_errors(results: list[TestResult], conditions: Mapping[str, str]) -> list[str]:
@@ -603,24 +687,28 @@ def _suites(tests: tuple[TestOutcome, ...]) -> tuple[SuiteOutcome, ...]:
     return tuple(SuiteOutcome(name, add_up(turns)) for name, turns in usages.items())
 
 
-def _record_checks(
-    expect: Expect, llms: list[LlmCall], retrievals: list[Retrieval]
-) -> tuple[list[str], list[str]]:
-    """The checks of the record types beyond tool calls: their failures, and what could
-    not be checked for want of a record (HB-11, HB-3; decision E1)."""
-    failures: list[str] = []
-    unseen: list[str] = []
-    if expect.llm is not None:
-        try:
-            failures += check_llm(llms, expect.llm)
-        except RecordNotObserved as e:
-            unseen.append(str(e))
-    if expect.retrieval is not None:
-        try:
-            failures += check_retrieval(retrievals, expect.retrieval)
-        except RecordNotObserved as e:
-            unseen.append(str(e))
-    return failures, unseen
+def _records_of(
+    expect: Expect, window: Window, shared: Window, correlate: Mapping[str, Any]
+) -> Reads:
+    """The records ``expect`` checks, beyond tool calls, that are of the execution of
+    ``correlate``, or may be.
+
+    ``shared`` (--jobs) comes from other reads, so only the clock says where each goes: `ts`
+    is when the agent wrote it."""
+    reads: Reads = {}
+    for kind in KINDS:
+        if kind.asked(expect) is None:
+            continue
+        read = [
+            (record, whose is Attribution.MINE)
+            for record in kind.of(window)
+            if (whose := attribute(record.context, correlate)) is not Attribution.OTHER
+        ]
+        strays = [(record, False) for record in kind.of(shared)]
+        reads[kind.name] = found = Read()
+        for record, own in heapq.merge(strays, read, key=lambda r: r[0].ts):
+            found.add(record, own=own)
+    return reads
 
 
 def _test_name(test: Test, variations_run: int | None = None) -> str:
@@ -692,6 +780,8 @@ class TestRunner:
     ``managed`` says highbar started the agent itself. It then knows the trace file is
     new, and requires the SDK's `hello` in it before any test that checks tool calls.
     """
+
+    __test__ = False  # not a class of tests, for pytest
 
     def __init__(
         self,
@@ -777,6 +867,8 @@ class TestRunner:
         # The state of the test in progress, one per thread: with --jobs, one per worker.
         self._local = _PerTest()
         self._warned: set[str] = set()
+        self._records_warned = False
+        self._kinds_checked: list[Kind] = []  # that a test of the run checks
         # The tools the agent declared it records (None until it declares any), and the
         # ones seen in its records: what a name in the spec is checked against (D4).
         self._inventory: set[str] | None = None
@@ -787,7 +879,14 @@ class TestRunner:
         self._issued: set[str] = set()
         # Forbidden names checked while the agent had declared nothing: warned at the end.
         self._undeclared: dict[str, None] = {}
+        # agent.traces.tools a check passed on the absence of (HB-54), in order.
+        self._on_the_list: dict[str, None] = {}
         self._executions: list[_Execution] = []
+        # The executions with each value of agent.correlate that comes from one: its test id
+        # or its session. A session may be shared, and then its value names none of them.
+        self._by_value: dict[str, list[_Execution]] = {}
+        # The keys of agent.correlate some record had, whatever the value.
+        self._right_keys_seen: set[str] = set()
         self._findings: list[_Finding] = []
         self._gates: dict[int, _Gate] = {}
         self._reported: dict[int, _Reported] = {}
@@ -859,7 +958,7 @@ class TestRunner:
         return self._jobs > 1
 
     @contextmanager
-    def _unlocked(self) -> Iterator[None]:
+    def _unlocked(self) -> Generator[None]:
         """With --jobs, the send and the wait run without the lock: the rest waits for it."""
         if not self._parallel:
             yield
@@ -877,8 +976,19 @@ class TestRunner:
         self._default_budget = spec.default_budget
         self._stopped, self._stop_reason = None, None
         self._strays = []
-        self._warned = set()
+        self._by_value = {}
+        self._right_keys_seen = set()
+        self._warned, self._records_warned = set(), False
+        expects = [
+            expect
+            for suite in spec.suites
+            for test in suite.tests
+            for expect in (test.expect, *(turn.expect for turn in test.turns or []))
+            if expect is not None
+        ]
+        self._kinds_checked = [k for k in KINDS if any(k.asked(e) is not None for e in expects)]
         self._inventory, self._seen, self._undeclared = None, set(), {}
+        self._on_the_list = {}
         self._trace_tools, self._issued = spec.agent.trace_tools, set()
         self._executions, self._findings, self._test_index = [], [], 0
         self._planned = sum(len(suite.tests) for suite in spec.suites)
@@ -939,6 +1049,7 @@ class TestRunner:
                 if self._stopped is None:
                     self._check_ceiling(self._reported[self._test_index - 1].name, last=True)
             self._warn_undeclared()
+            self._warn_never_seen()
             self._warn_unmetered()
             if self._proxy is not None and self._executions and not self._proxy_calls:
                 self._warn(NO_PROXY_CALL_WARNING)
@@ -1182,6 +1293,7 @@ class TestRunner:
             if execution.test_index not in told
             for turn in execution.turns
         )
+        untagged = tuple(self._masked_parts(stray) for stray in list(self._strays))
         tests = tuple(self._outcome(index, seen) for index, seen in reported)
         statuses = [test.status for test in tests]
         return RunSummary(
@@ -1196,9 +1308,10 @@ class TestRunner:
             totals=add_up(usage for test in tests for usage in test.usages),
             suites=_suites(tests),
             stopped=self._mask(self._stopped),
-            untagged_cost=_cost_of(self._masked_parts(stray) for stray in self._strays),
+            untagged_cost=_cost_of(untagged),
             stop_reason=self._stop_reason,
             unfinished=unfinished,
+            untagged=untagged,
             watched_ms=min(
                 (test.watched_ms for test in tests if test.watched_ms is not None), default=None
             ),
@@ -1556,19 +1669,18 @@ class TestRunner:
         window, unreadable = self._read()
         self._cursor = window.end
         self._absorb(window)
+        window, theirs = self._of_others(window, last.correlate, current=None)
+        self._judge_others(theirs, current=None)
         untagged = self._untagged(window.tools, last)
         self._judge_late([t for t in window.tools if t not in untagged], current=None)
-        self._suspect(last, untagged)
-        stray = [
-            turn
-            for turn in window.turns
-            if attribute(turn.context, last.correlate) is Attribution.UNATTRIBUTED
-        ]
+        stray = self._untagged(window.turns, last)
         self._judge_late_usage([t for t in window.turns if t not in stray], current=None)
         self._judge_late_records(window.llms, window.retrievals, current=None)
         # A model call after the last window is the last test's, or the one it names.
         self._late_proxy(window.llms, current=None, fallback=last)
-        self._suspect_usage(last, self._read_usage(stray), last.correlate)
+        self._stray_usage(stray, last.correlate)
+        self._warn_untagged_late(window, last)
+        self._suspect_late(window, None, [last])
         if unreadable is not None and last.passed:
             # No test comes after the last one: the line may be its late call or usage.
             last.passed = False
@@ -1582,8 +1694,8 @@ class TestRunner:
         """--jobs: the records of a read, each for the execution it names (HB-8).
 
         A record of another execution in flight is kept for it, as if it had read it.
-        One with no context could be any of theirs: it stays in this window and is
-        shared with each of them, and so is a line that cannot be read. Returns this
+        One that names none could be of any it does not contradict: it stays in this window
+        and is shared with each of them, and so is a line that cannot be read. Returns this
         execution's window, what the reads before shared with it, and why a line it
         read, or was shared, cannot be read.
         """
@@ -1600,26 +1712,15 @@ class TestRunner:
             declarations=window.declarations,
             end=window.end,
         )
-        parts: list[tuple[list[Any], Callable[[Window], list[Any]]]] = [
-            (window.tools, lambda w: w.tools),
-            (window.turns, lambda w: w.turns),
-            (window.llms, lambda w: w.llms),
-            (window.retrievals, lambda w: w.retrievals),
-        ]
-        for records, kind in parts:
+        for records, kind in _by_kind(window):
             for record in records:
                 context: Mapping[str, Any] = record.context
-                owner = next(
-                    (e for e in flying if attribute(context, e.correlate) is Attribution.MINE),
-                    None,
-                )
+                owner = self._flying_owner(context, flying)
                 if owner is not None:
                     assert owner.held is not None
                     kind(owner.held.tagged).append(record)
                     continue
                 kind(mine).append(record)
-                if attribute(context, reader.correlate) is not Attribution.UNATTRIBUTED:
-                    continue
                 for other in flying:
                     if attribute(context, other.correlate) is Attribution.UNATTRIBUTED:
                         assert other.held is not None
@@ -1638,8 +1739,7 @@ class TestRunner:
     def _suspect_ended(
         self,
         reader: _Execution | None,
-        tools: list[Trace],
-        turns: list[TurnRecord],
+        window: Window,
         unreadable: str | None,
         *,
         last: bool = False,
@@ -1647,27 +1747,15 @@ class TestRunner:
         """--jobs: an untagged call, untagged usage or an unreadable line that a read finds
         is suspected, as --jobs 1 suspects the test before, of every execution that ended
         (review of #95). One it would change is unverified, a reported one judged again.
-        Over-erroring is the price: the record could be any of theirs.
+        Over-erroring is the price: the record could be any of theirs, but for those that a
+        key it has contradicts.
 
         ``last``: the read after the last test, where an unreadable line may be a late call
         too, as it is for the last test of a run in order."""
-        usage = self._read_usage(turns)
-        if not tools and not usage and unreadable is None:
+        self._suspect_late(window, reader, self._ended(reader))
+        if unreadable is None:
             return
         for execution in self._ended(reader):
-            self._suspect(execution, tools)
-            budgeted = execution.turns and (
-                execution.budget is not None or execution.turns[-1].budget is not None
-            )
-            if usage and budgeted:
-                execution.turns[-1].untagged.extend(usage)
-                check = self._budgets_of(execution)
-                if execution.passed and check.unverified:
-                    execution.passed = False
-                    message = "; ".join(check.unverified)
-                    self._findings.append(_Finding(execution, Status.ERROR, message))
-            if unreadable is None:
-                continue
             if last and execution.passed:
                 execution.passed = False
                 self._findings.append(_Finding(execution, Status.ERROR, unreadable))
@@ -1685,16 +1773,8 @@ class TestRunner:
         self._judge_late_usage(tagged.turns, current=None)
         self._judge_late_records(tagged.llms, tagged.retrievals, current=None)
         untagged = classify(held.untagged, execution.correlate).unattributed
-        self._suspect(execution, untagged.tools)
-        stray = self._read_usage(untagged.turns)
-        if stray and execution.turns:
-            execution.turns[-1].untagged.extend(stray)
-            check = self._budgets_of(execution)
-            if execution.passed and check.unverified:
-                execution.passed = False
-                self._findings.append(
-                    _Finding(execution, Status.ERROR, "; ".join(check.unverified))
-                )
+        self._suspect(execution, untagged)
+        self._suspect_usage(execution, self._read_usage(untagged.turns))
         for error in held.unreadable[:1]:
             self._suspect_unreadable(execution, error)
 
@@ -1716,19 +1796,10 @@ class TestRunner:
         self._absorb(window)
         flying = [e for e in self._executions if e.held is not None]
         kept = Window()
-        parts: list[tuple[list[Any], Callable[[Window], list[Any]]]] = [
-            (window.tools, lambda w: w.tools),
-            (window.turns, lambda w: w.turns),
-            (window.llms, lambda w: w.llms),
-            (window.retrievals, lambda w: w.retrievals),
-        ]
-        for records, kind in parts:
+        for records, kind in _by_kind(window):
             for record in records:
                 context: Mapping[str, Any] = record.context
-                owner = next(
-                    (e for e in flying if attribute(context, e.correlate) is Attribution.MINE),
-                    None,
-                )
+                owner = self._flying_owner(context, flying)
                 if owner is not None:
                     assert owner.held is not None
                     kind(owner.held.tagged).append(record)
@@ -1744,32 +1815,148 @@ class TestRunner:
                 other.held.unreadable.append(unreadable)
         untagged = self._untagged(kept.tools, probe)
         self._judge_late([t for t in kept.tools if t not in untagged], current=None)
-        stray = [
-            turn
-            for turn in kept.turns
-            if attribute(turn.context, probe.correlate) is Attribution.UNATTRIBUTED
-        ]
+        stray = self._untagged(kept.turns, probe)
         self._judge_late_usage([t for t in kept.turns if t not in stray], current=None)
         self._judge_late_records(kept.llms, kept.retrievals, current=None)
         # In the run's spend once, and in each test's suspicion after.
-        self._suspect_usage(None, self._read_usage(stray), probe.correlate)
-        self._suspect_ended(None, untagged, stray, unreadable, last=last)
+        self._stray_usage(stray, probe.correlate)
+        self._warn_untagged_late(kept, probe)
+        self._suspect_ended(None, kept, unreadable, last=last)
 
-    def _untagged(self, tools: list[Trace], execution: _Execution) -> list[Trace]:
+    def _untagged(self, records: list[_Record], execution: _Execution) -> list[_Record]:
+        """Those of ``records`` that lack a key of ``execution`` and name no test."""
         return [
-            t
-            for t in tools
-            if attribute(t.context, execution.correlate) is Attribution.UNATTRIBUTED
+            r
+            for r in records
+            if attribute(r.context, execution.correlate) is Attribution.UNATTRIBUTED
+            and self._owner(r.context, None) is None
         ]
 
     def _owner(self, context: Mapping[str, Any], current: _Execution | None) -> _Execution | None:
-        """The earlier execution a late record's context names, if any."""
+        """The earlier execution a late record's context names, if any: with every key of
+        agent.correlate, or with some that only one execution has."""
         for execution in reversed(self._executions):
             if execution is current:
                 continue
             if attribute(context, execution.correlate) is Attribution.MINE:
                 return execution
+        fits = self._fits(context)
+        if len(fits) == 1 and fits[0] is not current and fits[0].held is None:
+            return fits[0]
         return None
+
+    def _flying_owner(
+        self, context: Mapping[str, Any], flying: list[_Execution]
+    ) -> _Execution | None:
+        """--jobs: the one of ``flying`` that a context names, as ``_owner`` does."""
+        fits = self._fits(context)
+        for execution in flying:
+            if attribute(context, execution.correlate) is Attribution.MINE:
+                return execution
+        return next((e for e in flying if len(fits) == 1 and fits[0] is e), None)
+
+    def _fits(self, context: Mapping[str, Any]) -> list[_Execution]:
+        """The executions that a context with only some keys of agent.correlate may be of. They
+        have the values it has, one of them a value of an execution: a `{{test.id}}` or a
+        `{{session.*}}`. A constant alone says nothing, and a key that disagrees says no."""
+        for name, template in self._correlate.items():
+            value = context.get(name)
+            if value is not None and _OF_ONE_EXECUTION.search(str(template)):
+                return [
+                    execution
+                    for execution in self._by_value.get(str(value), [])
+                    if attribute(context, execution.correlate) is Attribution.UNATTRIBUTED
+                ]
+        return []
+
+    def _index(self, execution: _Execution) -> None:
+        for name, value in execution.correlate.items():
+            if _OF_ONE_EXECUTION.search(str(self._correlate[name])):
+                owners = self._by_value.setdefault(str(value), [])
+                if not any(owner is execution for owner in owners):
+                    owners.append(execution)
+
+    def _key_meant(self, context: Mapping[str, Any]) -> _KeyMeant | None:
+        """The one execution ``context`` names, under a key other than the one agent.correlate
+        has, which is misspelled, there or in the agent.
+
+        A test id is highbar's own, and says it anywhere. A conversation's id says it only
+        while no record has its right key: an agent that writes the key may name another
+        conversation under a key of its own, such as the one this one was forked from. A
+        record with another key of agent.correlate, such as `test`, says nothing of this one.
+        """
+        named: dict[int, _KeyMeant] = {}
+        for key, value in context.items():
+            owners = self._by_value.get(str(value), [])
+            if len(owners) != 1 or len(str(value)) < _NO_ACCIDENT:
+                continue
+            (owner,) = owners
+            if attribute(context, owner.correlate) is not Attribution.UNATTRIBUTED:
+                continue  # its other keys say that it is of another
+            for name, expected in owner.correlate.items():
+                if str(expected) != str(value) or context.get(name) is not None:
+                    continue
+                seen = name in self._right_keys_seen
+                if not seen or _TEST_ID.search(str(self._correlate[name])):
+                    named.setdefault(id(owner), _KeyMeant(owner, key, str(name)))
+        return next(iter(named.values())) if len(named) == 1 else None
+
+    def _of_others(
+        self, window: Window, correlate: Mapping[str, Any], current: _Execution | None
+    ) -> tuple[Window, Window]:
+        """``window`` without the records that name another execution than ``current`` under
+        another key, and those."""
+        if self._otlp or self._parallel:
+            return window, Window()
+        read = (*window.tools, *window.turns, *window.llms, *window.retrievals)
+        self._right_keys_seen.update(
+            name for name in correlate if any(r.context.get(name) is not None for r in read)
+        )
+
+        def split(records: Sequence[_Record]) -> tuple[list[_Record], list[_Record]]:
+            rest: list[_Record] = []
+            theirs: list[_Record] = []
+            for record in records:
+                meant = self._key_meant(record.context)
+                of_another = meant is not None and meant.execution is not current
+                (theirs if of_another else rest).append(record)
+            return rest, theirs
+
+        tools, their_tools = split(window.tools)
+        turns, their_turns = split(window.turns)
+        llms, their_llms = split(window.llms)
+        retrievals, their_retrievals = split(window.retrievals)
+        return (
+            replace(window, tools=tools, turns=turns, llms=llms, retrievals=retrievals),
+            Window(
+                tools=their_tools,
+                turns=their_turns,
+                llms=their_llms,
+                retrievals=their_retrievals,
+            ),
+        )
+
+    def _judge_others(self, theirs: Window, current: _Execution | None) -> None:
+        """Judge ``theirs`` as any late record, with the keys agent.correlate asks for, as if
+        the agent had written them."""
+
+        def tagged(records: Sequence[_Record]) -> list[_Record]:
+            named: list[_Record] = []
+            for record in records:
+                meant = self._key_meant(record.context)
+                assert meant is not None  # what put it in ``theirs``
+                context = {**record.context, **meant.execution.correlate}
+                named.append(replace(record, context=context))
+                if not isinstance(record, TurnRecord) or record.usage is not None:
+                    # A turn that says nothing but its test changes nothing where it lands.
+                    self._warn_other_key(meant, record.context)
+            return named
+
+        llms = tagged(theirs.llms)
+        self._late_proxy(llms, current)
+        self._judge_late(tagged(theirs.tools), current)
+        self._judge_late_usage(tagged(theirs.turns), current)
+        self._judge_late_records(llms, tagged(theirs.retrievals), current)
 
     def _judge_late(self, tools: list[Trace], current: _Execution | None) -> None:
         """Calls tagged with an earlier execution count for it, though its window closed."""
@@ -1777,9 +1964,10 @@ class TestRunner:
         for tool in tools:
             owner = self._owner(tool.context, current)
             if owner is not None:
+                self._warn_missing_key(owner, tool)
                 late.setdefault(id(owner), (owner, []))[1].append(tool)
         for execution, calls in late.values():
-            was_passing = execution.passed and execution.expect is not None
+            was_passing = execution.passed or execution.in_doubt
             execution.tools = [*execution.tools, *calls]
             if execution.turns:
                 execution.turns[-1].late.extend(calls)
@@ -1787,7 +1975,7 @@ class TestRunner:
                 continue
             errors = self._check(execution.tools, execution.response, execution.expect)
             if errors:
-                execution.passed = False
+                execution.passed = execution.in_doubt = False
                 self._findings.append(
                     _Finding(
                         execution,
@@ -1803,26 +1991,26 @@ class TestRunner:
     ) -> None:
         """Records beyond tool calls, tagged with an earlier execution, count for it (E1)."""
         late: dict[int, tuple[_Execution, int]] = {}
-        for call in (call for call in llms if call.source != PROXY):
-            owner = self._owner(call.context, current)
-            if owner is not None:
-                owner.llms = [*owner.llms, call]
-                late[id(owner)] = (owner, late.get(id(owner), (owner, 0))[1] + 1)
-        for record in retrievals:
-            owner = self._owner(record.context, current)
-            if owner is not None:
-                owner.retrievals = [*owner.retrievals, record]
-                late[id(owner)] = (owner, late.get(id(owner), (owner, 0))[1] + 1)
+        window = Window(llms=llms, retrievals=retrievals)
+        for kind in KINDS:
+            for record in kind.of(window):
+                owner = self._owner(record.context, current)
+                if owner is not None:
+                    self._warn_missing_key(owner, record)
+                    if owner.expect is not None and kind.asked(owner.expect) is not None:
+                        owner.records.setdefault(kind.name, Read()).add(record, own=True)
+                    late[id(owner)] = (owner, late.get(id(owner), (owner, 0))[1] + 1)
         for execution, count in late.values():
-            if not (execution.passed and execution.expect is not None):
+            if execution.expect is None or not (execution.passed or execution.in_doubt):
                 continue
-            errors, _ = _record_checks(execution.expect, execution.llms, execution.retrievals)
-            if errors:
-                execution.passed = False
+            judged = judge(execution.expect, execution.records)
+            errors = [*judged.failures, *self._doubted(judged.doubts, execution.correlate)]
+            if judged.failures or (errors and execution.passed):
+                execution.passed, execution.in_doubt = False, not judged.failures
                 self._findings.append(
                     _Finding(
                         execution,
-                        Status.FAILED,
+                        Status.FAILED if judged.failures else Status.ERROR,
                         f"{count} record(s) arrived after the test's window closed "
                         f"(settle_time {self._settle_time * 1000:.0f} ms): "
                         f"{'; '.join(errors)}. Raise agent.settle_time to read it in time",
@@ -1841,6 +2029,7 @@ class TestRunner:
                 continue
             records = self._read_usage([turn])
             if records:
+                self._warn_missing_key(owner, turn)
                 log = owner.turns[-1]
                 if log.switched:
                     # The proxy's count holds; the agent's may still show a bypass.
@@ -1852,8 +2041,8 @@ class TestRunner:
         for execution in changed.values():
             check = self._budgets_of(execution)
             problems = [*check.exceeded, *check.unverified]
-            if execution.passed and problems:
-                execution.passed = False
+            if (execution.passed and problems) or (execution.in_doubt and check.exceeded):
+                execution.passed = execution.in_doubt = False
                 self._findings.append(
                     _Finding(
                         execution,
@@ -1874,42 +2063,99 @@ class TestRunner:
         whole = check_budget(execution.budget, usages, "execution")
         return BudgetCheck([*turn.exceeded, *whole.exceeded], [*turn.unverified, *whole.unverified])
 
-    def _suspect(self, execution: _Execution | None, untagged: list[Trace]) -> None:
+    def _suspect_late(
+        self, window: Window, current: _Execution | None, before: list[_Execution]
+    ) -> None:
+        """What ``window`` has that names no test may be the late record of another than
+        ``current``: of each that shares a value it has, or, when it has none of a test, of
+        those ``before``, but for one that a key it has contradicts."""
+        late: dict[int, tuple[_Execution, Window]] = {}
+        for records, kind in _by_kind(window):
+            for record in records:
+                context: Mapping[str, Any] = record.context
+                fits = self._fits(context)
+                if len(fits) == 1:
+                    continue  # it names that one, and counts for it
+                for execution in fits or before:
+                    if execution is current or execution.held is not None:
+                        continue
+                    if attribute(context, execution.correlate) is Attribution.UNATTRIBUTED:
+                        _, theirs = late.setdefault(id(execution), (execution, Window()))
+                        kind(theirs).append(record)
+        for execution, theirs in late.values():
+            self._suspect(execution, theirs)
+            budgeted = execution.turns and (
+                execution.budget is not None or execution.turns[-1].budget is not None
+            )
+            if budgeted or not self._parallel:
+                self._suspect_usage(execution, self._read_usage(theirs.turns))
+
+    def _suspect(self, execution: _Execution, untagged: Window) -> None:
         """An untagged call may be the late call of ``execution``: if it would fail it,
-        that test is unverified."""
-        if not untagged or execution is None or not execution.passed or execution.expect is None:
+        that test is unverified. So may a model call or a retrieval, with those before it."""
+        if not execution.passed or execution.expect is None:
             return
-        errors = self._check([*execution.tools, *untagged], execution.response, execution.expect)
+        tools = untagged.tools
+        errors: list[str] = []
+        if tools:
+            calls = [*execution.tools, *tools]
+            errors += self._check(calls, execution.response, execution.expect)
+        by_a_call = bool(errors)
+        records: list[Trace | LlmCall | Retrieval] = [*tools] if by_a_call else []
+        what = [_names(tools)] if by_a_call else []
+        # Only what it checks is kept: with --jobs, every test that ended is a suspect of every
+        # record with no context.
+        found = [
+            (kind, strays)
+            for kind in KINDS
+            if kind.asked(execution.expect) is not None and (strays := kind.of(untagged))
+        ]
+        if found:
+            tried = {name: len(read.strays) for name, read in execution.records.items()}
+            for kind, strays in found:
+                read = execution.records.setdefault(kind.name, Read())
+                for record in strays:
+                    read.add(record, own=False)
+            for doubt in judge(execution.expect, execution.records, since=tried).doubts:
+                errors += doubt.with_them
+                records += doubt.records
+                what.append(doubt.kind.count(doubt.records))
         if errors:
-            execution.passed = False
+            execution.passed, execution.in_doubt = False, not by_a_call
+            lacking = _lacking(execution.correlate, records)
+            some = len(lacking) < len(execution.correlate)
+            lost = f"no {_keys(lacking)} in its context" if some else "no context"
+            how = (
+                f"Write {_keys(lacking)} in the context of the records"
+                if some
+                else "A call the agent makes off the request needs contextvars.copy_context() "
+                "to keep the tag"
+            )
             self._findings.append(
                 _Finding(
                     execution,
                     Status.ERROR,
-                    f"{_names(untagged)} arrived after this test's window with "
-                    f"{OTLP_UNTAGGED if self._otlp else 'no context'}, so nothing says which "
+                    f"{', '.join(what)} arrived after this test's window with "
+                    f"{OTLP_UNTAGGED if self._otlp else lost}, so nothing says which "
                     f"test made it, and would fail it ({'; '.join(errors)}). "
-                    + (
-                        OTLP_LOST_TRACE
-                        if self._otlp
-                        else "A call the agent makes off the request needs "
-                        "contextvars.copy_context() to keep the tag"
-                    ),
+                    + (OTLP_LOST_TRACE if self._otlp else how),
                 )
             )
 
-    def _suspect_usage(
-        self, execution: _Execution | None, stray: list[Usage], correlate: Mapping[Any, Any]
-    ) -> None:
-        """Untagged usage may be the late usage of ``execution``: if a budget of it holds
-        only without that, the test is unverified."""
+    def _stray_usage(self, turns: list[TurnRecord], correlate: Mapping[Any, Any]) -> None:
+        """Usage that names no test is in the sum of none, and still this run's spend."""
+        stray = self._read_usage(turns)
         if not stray:
             return
         # An attached agent may be serving others, so its cost stays out of the ceiling.
         if self._managed:
             self._strays.extend(stray)
-        self._warn_once(UNATTRIBUTED_USAGE_WARNING, correlate)
-        if execution is None or not execution.turns:
+        self._warn_once(UNATTRIBUTED_USAGE_WARNING, correlate, self._with_usage(turns))
+
+    def _suspect_usage(self, execution: _Execution, stray: list[Usage]) -> None:
+        """Untagged usage may be the late usage of ``execution``: if a budget of it holds
+        only without that, the test is unverified."""
+        if not stray or not execution.turns:
             return
         execution.turns[-1].untagged.extend(stray)
         check = self._budgets_of(execution)
@@ -1917,21 +2163,32 @@ class TestRunner:
             execution.passed = False
             self._findings.append(_Finding(execution, Status.ERROR, "; ".join(check.unverified)))
 
+    @staticmethod
+    def _with_usage(turns: list[TurnRecord]) -> list[TurnRecord]:
+        return [t for t in turns if t.usage is not None or t.usage_unreadable]
+
     def _suspect_window(
-        self, execution: _Execution | None, usage: list[Usage], correlate: Mapping[Any, Any]
+        self, execution: _Execution | None, turns: list[TurnRecord], correlate: Mapping[Any, Any]
     ) -> None:
-        """With nothing tagged, ``usage`` counts where it was read, and may still be the late
-        usage of ``execution``: if a budget of it holds only without that, the test is
-        unverified, as it is when no test follows it. Its sums and the ceiling stay as they
-        are, which already count that usage."""
-        if not usage or execution is None or not execution.passed or not execution.turns:
+        """With nothing tagged, the usage of ``turns`` counts where it was read, and may still
+        be the late usage of ``execution``, unless a key it has says no: if a budget of it holds
+        only without that, the test is unverified, as it is when no test follows it. Its sums
+        and the ceiling stay as they are, which already count that usage."""
+        if execution is None or not execution.passed or not execution.turns:
             return
-        execution.turns[-1].suspected.extend(usage)
+        turns = [
+            turn
+            for turn in self._with_usage(turns)
+            if attribute(turn.context, execution.correlate) is not Attribution.OTHER
+        ]
+        if not turns:
+            return
+        execution.turns[-1].suspected.extend(self._read_usage(turns))
         if self._budgets_of(execution).unverified:
             execution.passed = False
             message = NO_CONTEXT_USAGE_ERROR.format(
-                untagged=_untagged(correlate, self._otlp),
-                hint=_tag_hint(correlate, self._otlp),
+                untagged=_untagged(correlate, self._otlp, turns),
+                hint=self._hint(correlate, turns),
                 thread=_thread_hint(self._otlp),
             )
             self._findings.append(_Finding(execution, Status.ERROR, message))
@@ -1980,6 +2237,79 @@ class TestRunner:
             )
         return messages
 
+    def _whose_unknown(
+        self,
+        what: str,
+        records: _Records,
+        correlate: Mapping[Any, Any],
+        *,
+        fails: bool,
+        writer: str = "hb.record()",
+        why: Sequence[str] = (),
+    ) -> str:
+        """``records`` lack the context, and this test's result depends on whose they are:
+        with them it ``fails``, or passes."""
+        its, it = ("its", "it") if isinstance(records[0], Trace) or len(records) == 1 else _MANY
+        whose = (
+            f"{its} span carries {OTLP_UNTAGGED}"
+            if self._otlp
+            else f"no {_keys(_lacking(correlate, records))} in {its} context"
+        )
+        because = f" ({'; '.join(why)})" if why else ""
+        return (
+            f"cannot tell which test made {what}: {whose}, and this test "
+            f"{'fails' if fails else 'passes'} with {it} and "
+            f"{'passes' if fails else 'fails'} without {it}{because}. {self._keeps_the_tag(writer)}"
+        )
+
+    def _keeps_the_tag(self, writer: str) -> str:
+        if self._otlp:
+            return OTLP_LOST_TRACE
+        return (
+            "A call the agent makes off the request needs contextvars.copy_context() to keep "
+            f"the tag; {writer} can also be given it"
+        )
+
+    def _doubted(self, doubts: list[Doubt], correlate: Mapping[Any, Any]) -> list[str]:
+        """Why each of ``doubts`` leaves the test unverified."""
+        messages: list[str] = []
+        for doubt in doubts:
+            name, writer = doubt.kind.name, f"hb.{doubt.kind.name}()"
+            if doubt.without is None:
+                messages.append(
+                    f"expect.{name}: no `{name}` record for this test, and "
+                    f"{self._read_untagged(len(doubt.records), doubt.records, correlate)}, so "
+                    f"nothing was checked. {self._keeps_the_tag(writer)}"
+                )
+                continue
+            messages.append(
+                self._whose_unknown(
+                    doubt.kind.count(doubt.records),
+                    doubt.records,
+                    correlate,
+                    fails=not doubt.without,
+                    writer=writer,
+                    why=doubt.without or doubt.with_them,
+                )
+            )
+        return messages
+
+    def _read_untagged(self, what: object, records: _Records, correlate: Mapping[Any, Any]) -> str:
+        has, its = ("has", "its") if len(records) == 1 else ("have", "their")
+        lacking = _keys(_lacking(correlate, records))
+        return f"{what} read while it ran {has} no {lacking} in {its} context"
+
+    def _also_untagged(self, expect: Expect, window: Window, correlate: Mapping[Any, Any]) -> str:
+        """Next to "not observed": the untagged records of ``window`` that ``expect`` checks."""
+        said = [
+            self._read_untagged(
+                f"{len(records)} `{kind.name}` record{'s' * (len(records) > 1)}", records, correlate
+            )
+            for kind in KINDS
+            if kind.asked(expect) is not None and (records := kind.of(window))
+        ]
+        return f". {' and '.join(said)}, so nothing says which test they are of" if said else ""
+
     def _not_observed_otlp(self, others: int, correlate: dict[str, Any]) -> str:
         """Why no span is this test's (HB-48): its trace id is in no span read."""
         theirs = f"; the {others} read while it ran belong to other traces" if others else ""
@@ -2012,15 +2342,17 @@ class TestRunner:
         An attached agent may serve other traffic, so only a record of this test proves
         what the agent did for its message (D4).
         """
-        records = [*window.tools, *window.turns]
+        others = [record for kind in KINDS for record in kind.of(window)]
+        records = [*window.tools, *window.turns, *others]
         if self._otlp:
             return self._not_observed_otlp(len(records), correlate)
         keys = sorted({key for record in records for key in record.context})
         if keys:
+            meant = next((m for r in records if (m := self._key_meant(r.context))), None)
             return (
                 f"not observed: no trace record in {self._collector.path} carries the keys "
                 f"of agent.correlate ({describe(correlate)}); the ones read while this test "
-                f"ran have context keys: {', '.join(keys)}"
+                f"ran have context keys: {', '.join(keys)}" + (f"; {meant}" if meant else "")
             )
         if records:
             return (
@@ -2198,6 +2530,41 @@ class TestRunner:
             return None
         return OTLP_NO_TOOLS_ERROR.format(what=" and ".join(what)), expect
 
+    def _rests_on_the_list(self, expect: Expect, *, passed: bool) -> None:
+        """Keep the listed tools ``expect`` was checked against by the absence of a span.
+
+        A check of no other call (``function_calls: []``, ``exclusive``) rests on all of
+        them, and counts only in a turn that passed: in one that failed, for whatever
+        reason, there is no green to doubt."""
+        if not self._otlp or self._trace_tools is None:
+            return
+        self._on_the_list.update(
+            (name, None) for name in expect.forbid if name in self._trace_tools
+        )
+        if passed and (expect.function_calls == [] or expect.exclusive):
+            self._on_the_list.update(dict.fromkeys(self._trace_tools))
+
+    def _warn_never_seen(self) -> None:
+        """Once, at the end: the listed tools a check rests on, with no span in the file.
+
+        Read then, from its start: a tool no test may call is not seen in a good run."""
+        unseen = [name for name in self._on_the_list if name not in self._seen]
+        if not unseen:
+            return
+        recorded = self._collector.recorded(unseen)
+        names = [f"'{name}'" for name in unseen if name not in recorded]
+        if not names:
+            return
+        one = len(names) == 1
+        self._warn(
+            NEVER_SEEN_WARNING.format(
+                names=names[0] if one else f"{', '.join(names[:-1])} or {names[-1]}",
+                path=self._collector.path,
+                whose="its" if one else "their",
+                each="it" if one else "each",
+            )
+        )
+
     def _warn_undeclared(self) -> None:
         """Once, at the end: every forbidden name checked while nothing was declared."""
         unseen = [name for name in self._undeclared if name not in self._seen]
@@ -2212,17 +2579,88 @@ class TestRunner:
         )
         self._warn(UNDECLARED_WARNING.format(names=names))
 
-    def _warn_once(self, template: str, correlate: Mapping[Any, Any]) -> None:
+    def _warn_other_key(self, meant: _KeyMeant, context: Mapping[str, Any]) -> None:
+        if OTHER_KEY_WARNING not in self._warned:
+            self._warned.add(OTHER_KEY_WARNING)
+            correlate = meant.execution.correlate
+            lacking = [str(name) for name in correlate if context.get(name) is None]
+            untagged = (
+                _untagged(correlate)
+                if len(lacking) == len(correlate)
+                else f"no {', '.join(lacking)}"
+            )
+            self._warn(OTHER_KEY_WARNING.format(untagged=untagged, meant=meant))
+
+    def _warn_missing_key(self, execution: _Execution, record: _Record) -> None:
+        """A late ``record`` counts for ``execution``: say so when it lacks a key. Never of the
+        proxy's (``_late_proxy``), whose context is highbar's to write."""
+        lacking = {k: v for k, v in execution.correlate.items() if record.context.get(k) is None}
+        if lacking and MISSING_KEY_WARNING not in self._warned:
+            self._warned.add(MISSING_KEY_WARNING)
+            known = next(
+                name
+                for name, template in self._correlate.items()
+                if name not in lacking and _OF_ONE_EXECUTION.search(str(template))
+            )
+            self._warn(
+                MISSING_KEY_WARNING.format(
+                    lacking=_keys(lacking), known=known, test=self._mask(execution.name)
+                )
+            )
+
+    def _hint(self, correlate: Mapping[Any, Any], records: _Records) -> str:
+        """How ``records`` get the keys they lack, or do without them."""
+        lacking = _lacking(correlate, records)
+        hint = _tag_hint(lacking, self._otlp)
+        if self._otlp or len(lacking) == len(correlate):
+            return hint
+        return f"{hint}, or take {_keys(lacking)} out of agent.correlate"
+
+    def _warn_once(
+        self,
+        template: str,
+        correlate: Mapping[Any, Any],
+        records: _Records = (),
+        calls: _Records = (),
+        what: str = "",
+    ) -> None:
+        """``records``: those the warning is about, ``what`` they are, and ``calls``: those
+        whose test it may name."""
         if template in self._warned:
             return
         self._warned.add(template)
+        hint = self._hint(correlate, records)
+        if not self._otlp and (
+            meant := next((m for call in calls if (m := self._key_meant(call.context))), None)
+        ):
+            hint = f"{meant}: name one key in both, agent.correlate and the records"
         self._warn(
             template.format(
-                untagged=_untagged(correlate, self._otlp),
-                hint=_tag_hint(correlate, self._otlp),
+                what=what,
+                untagged=_untagged(correlate, self._otlp, records),
+                hint=hint,
                 thread=_thread_hint(self._otlp),
             )
         )
+
+    def _warn_records(self, template: str, correlate: Mapping[Any, Any], window: Window) -> None:
+        """Once in a run, of the untagged model calls and retrievals of ``window``: only of the
+        kinds a test of the run checks, since an agent may write the others for itself."""
+        kinds = [kind for kind in self._kinds_checked if kind.of(window)]
+        if not kinds or self._records_warned:
+            return
+        self._records_warned = True
+        records = [record for kind in kinds for record in kind.of(window)]
+        what = f"{' and '.join(f'`{kind.name}`' for kind in kinds)} records"
+        named = records if template == NO_CONTEXT_RECORDS_WARNING else []
+        self._warn_once(template, correlate, records, named, what=what)
+
+    def _warn_untagged_late(self, window: Window, execution: _Execution) -> None:
+        """The same for what is read after the windows of the tests, which names none."""
+        llms = self._untagged(window.llms, execution)
+        retrievals = self._untagged(window.retrievals, execution)
+        strays = Window(llms=llms, retrievals=retrievals)
+        self._warn_records(UNATTRIBUTED_RECORDS_WARNING, execution.correlate, strays)
 
     def _costs(self) -> dict[str, float]:
         """What --max-cost counts, per currency: earlier specs included, and what a managed
@@ -2320,10 +2758,12 @@ class TestRunner:
             self._stopped = stop_message(count, cause, name)
 
     def _untagged_share(self, over: Mapping[str, float]) -> str:
-        """How much of ``over`` had no test context: why the totals show less than that."""
+        """How much of ``over`` counts for no test: why the totals show less than that."""
         costs = add_costs(self._spent_untagged, _cost_of(self._strays))
         shares = {name: cost for name, cost in costs.items() if name in over and cost}
-        return f" ({_amounts(shares)} of it with no test context, in no total)" if shares else ""
+        if not shares:
+            return ""
+        return f" ({_amounts(shares)} of it in records that count for no test, in no total)"
 
     def _unmetered(self, usage: Usage | None) -> bool:
         """--max-cost could not count all of a turn: its own cost, or usage next to it."""
@@ -2518,8 +2958,8 @@ class TestRunner:
                 *self._proxy_problems(execution.turns[-1], execution),
                 *check.unverified,
             ]
-            if execution.passed and problems:
-                execution.passed = False
+            if (execution.passed and problems) or (execution.in_doubt and check.exceeded):
+                execution.passed = execution.in_doubt = False
                 self._findings.append(
                     _Finding(
                         execution,
@@ -2921,7 +3361,7 @@ class TestRunner:
         execution: _Execution,
     ) -> TestResult:
         """Send one message, read what the agent recorded for it, and check it."""
-        execution.passed = False
+        execution.passed = execution.in_doubt = False
         earlier = [turn.response for turn in execution.turns]  # this execution's, so far
         log = _TurnLog(trigger=trigger, budget=expect.budget)
         execution.turns.append(log)
@@ -2946,6 +3386,7 @@ class TestRunner:
             )
         except PlaceholderError as e:
             return unverified(f"agent.correlate: {e}")
+        self._index(execution)
         if self._otlp:
             # Before the send: from here on, a span of this trace is this execution's.
             self._issued.add(str(execution.correlate.get("test")))
@@ -3015,10 +3456,11 @@ class TestRunner:
         if self._parallel:
             window, shared, unreadable = self._distribute(window, execution, unreadable)
             # What no read can give to one test may be the late record of any that ended.
-            fresh = classify(window, execution.correlate).unattributed
-            self._suspect_ended(execution, fresh.tools, fresh.turns, unreadable)
+            self._suspect_ended(execution, window, unreadable)
         # With --jobs, the one before is every one that ended, suspected above.
         previous = self._last_read(execution) if not self._parallel else None
+        window, theirs = self._of_others(window, execution.correlate, execution)
+        self._judge_others(theirs, execution)
         result = self._verdict(
             window,
             response,
@@ -3029,22 +3471,30 @@ class TestRunner:
             start,
             observes=observes,
             shared=shared,
+            theirs=theirs,
         )
         if late_reply is not None:
             # Its records still counted, as in any window; the reply was never seen.
-            execution.passed = False
+            execution.passed = execution.in_doubt = False
             result = replace(result, status=Status.ERROR, errors=[late_reply])
+        elif result.status is Status.PASSED:
+            no_text = no_text_to_check(response, expect)
+            if no_text is not None:
+                # Every negative holds on "": it is no proof of what the agent says (I59).
+                # No cause: the agent is up and answered.
+                execution.passed = False
+                result = replace(result, status=Status.ERROR, errors=[no_text])
         if expect.check is not None and result.status is not Status.ERROR:
             result = self._run_check(expect.check, result, execution, log, values, response)
         gone = self._look_at_agent(current=execution)
         if gone is not None and execution.on_faith:
-            execution.passed = False
+            execution.passed = execution.in_doubt = False
             result = replace(result, status=Status.ERROR, errors=[gone])
         if unreadable is None:
             return result
         # What could be read counted as it does in any window. The line itself may be
         # the call this test is about, or the late usage of the test before it.
-        execution.passed = False
+        execution.passed = execution.in_doubt = False
         self._suspect_unreadable(previous, unreadable)
         return replace(result, status=Status.ERROR, errors=[unreadable])
 
@@ -3060,11 +3510,13 @@ class TestRunner:
         *,
         observes: bool,
         shared: Window | None = None,
+        theirs: Window | None = None,
     ) -> TestResult:
         """What ``window`` says of this turn: its records counted, and it checked against them.
 
         ``shared`` (--jobs) holds the untagged records other reads took in while this turn
         was in flight: they may be its own, as the untagged ones in ``window`` may be.
+        ``theirs`` holds what was read with it, and names another test under another key.
         """
 
         def unverified(error: str) -> TestResult:
@@ -3079,17 +3531,36 @@ class TestRunner:
         untagged = classified.unattributed.tools
         # With --jobs, a call shared by another read was warned about by that read.
         if untagged and (classified.correlated or self._parallel):
-            self._warn_once(UNATTRIBUTED_WARNING, execution.correlate)
+            self._warn_once(UNATTRIBUTED_WARNING, execution.correlate, untagged)
         elif untagged and (self._managed or not observes):
             # An attached test that checks tool calls errors instead, and says why (FR2).
-            self._warn_once(NO_CONTEXT_WARNING, execution.correlate)
+            self._warn_once(NO_CONTEXT_WARNING, execution.correlate, untagged, untagged)
+        if classified.correlated or self._parallel:
+            self._warn_records(
+                UNATTRIBUTED_RECORDS_WARNING, execution.correlate, classified.unattributed
+            )
+        elif self._managed or not observes:
+            self._warn_records(
+                NO_CONTEXT_RECORDS_WARNING, execution.correlate, classified.unattributed
+            )
 
         # With --jobs, nothing counts on faith: several tests are in flight (HB-8).
         if not classified.correlated and not self._parallel:
             stray = self._read_usage(window.turns)
             if not log.proxy:
                 # With the proxy's records, the agent's usage here is shown, not added.
-                self._suspect_window(previous, stray, execution.correlate)
+                self._suspect_window(previous, window.turns, execution.correlate)
+            if (
+                observes
+                and theirs is not None
+                and _any_record(replace(theirs, turns=[]) if self._managed else theirs)
+                and not _any_record(window)
+            ):
+                # As with the right key: the agent says whose its calls are, and none is this
+                # test's. A late `turn` alone does not say it of an agent highbar started: the
+                # middleware writes `test`, whatever key the calls have.
+                of_others = Classified(Window(), theirs, Window())
+                return unverified(self._not_observed(of_others, execution.correlate))
             if observes and not self._managed:
                 # Attach mode: the agent may serve other traffic, and there is no
                 # `hello` from a fresh file to rely on.
@@ -3097,7 +3568,7 @@ class TestRunner:
             # Nothing in the window is tagged: it is all there is to go by. An attached
             # agent may be serving others, and their tokens are not this test's.
             traces = window.tools
-            llms, retrievals = window.llms, window.retrievals
+            records: Reads = {kind.name: Read(own=[*kind.of(window)]) for kind in KINDS}
             log.tools = list(traces)
             log.records = stray if self._managed else []
             log.turns = list(window.turns)
@@ -3107,7 +3578,8 @@ class TestRunner:
                 # file whose hello it waited for): expect.check reads what they read.
                 log.unobserved = self._not_observed_attached(window, execution.correlate)
             if log.records:
-                self._warn_once(NO_CONTEXT_USAGE_WARNING, execution.correlate)
+                spent = self._with_usage(window.turns)
+                self._warn_once(NO_CONTEXT_USAGE_WARNING, execution.correlate, spent)
             errors = self._check(traces, response, expect)
         else:
             self._judge_late(classified.other.tools, current=execution)
@@ -3115,10 +3587,13 @@ class TestRunner:
             self._judge_late_records(
                 classified.other.llms, classified.other.retrievals, current=execution
             )
-            self._suspect(previous, untagged)
             log.untagged = self._read_usage(classified.unattributed.turns)
             if not log.proxy:
-                self._suspect_usage(previous, log.untagged, execution.correlate)
+                self._stray_usage(classified.unattributed.turns, execution.correlate)
+            if not self._parallel:
+                # With the proxy's records, the agent's usage is shown, and suspects no one.
+                late = replace(window, turns=[]) if log.proxy else window
+                self._suspect_late(late, execution, [previous] if previous is not None else [])
             # Shared, it is already in the run's spend once, from the read that took it in.
             log.untagged += self._read_usage(shared.turns)
             untagged = [*untagged, *shared.tools]
@@ -3131,9 +3606,10 @@ class TestRunner:
                     and (_any_record(classified.unattributed, shared) or not classified.correlated)
                 ):
                     return unverified(JOBS_NOT_OBSERVED.format(hint=_tag_hint(execution.correlate)))
-                return unverified(self._not_observed(classified, execution.correlate))
+                lost = self._also_untagged(expect, classified.unattributed, execution.correlate)
+                return unverified(self._not_observed(classified, execution.correlate) + lost)
             traces = classified.mine.tools
-            llms, retrievals = classified.mine.llms, classified.mine.retrievals
+            records = _records_of(expect, window, shared, execution.correlate)
             log.tools = list(traces)
             log.records = self._read_usage(classified.mine.turns)
             log.turns = list(classified.mine.turns)
@@ -3145,22 +3621,10 @@ class TestRunner:
             if untagged:
                 with_them = self._check([*traces, *untagged], response, expect)
                 if bool(errors) != bool(with_them):
-                    whose = (
-                        f"its span carries {OTLP_UNTAGGED}"
-                        if self._otlp
-                        else f"no {', '.join(execution.correlate)} in its context"
-                    )
-                    how = (
-                        OTLP_LOST_TRACE
-                        if self._otlp
-                        else "A call the agent makes off the request needs "
-                        "contextvars.copy_context() to keep the tag; hb.record() can also "
-                        "be given it"
-                    )
                     return unverified(
-                        f"cannot tell which test made {_names(untagged)}: {whose}, and this "
-                        f"test {'passes' if errors else 'fails'} with it and "
-                        f"{'fails' if errors else 'passes'} without it. {how}"
+                        self._whose_unknown(
+                            _names(untagged), untagged, execution.correlate, fails=not errors
+                        )
                     )
 
         # A call whose return was not recorded: `returns` could not be checked on it.
@@ -3176,8 +3640,6 @@ class TestRunner:
         ):
             return unverified("; ".join(self._unrecorded(unseen_args, unseen_returns, untimed)))
 
-        # expect.llm reads the agent's own records: the proxy's feed usage only (P8).
-        llms = [call for call in llms if call.source != PROXY]
         if log.proxy:
             self._use_proxy(log, execution)
         budget = self._budget_check(expect.budget, log.usage)
@@ -3202,18 +3664,21 @@ class TestRunner:
                 return unverified("; ".join(not_known))
             errors = [*errors, *not_known]
 
-        failures, unseen = _record_checks(expect, llms, retrievals)
-        errors = [*errors, *failures]
-        if unseen:
-            # No record of a type it checks: nothing was checked there, which only a
-            # failure outranks (decision E2).
-            if not errors:
-                return unverified("; ".join(unseen))
-            errors = [*errors, *unseen]
+        judged = judge(expect, records)
+        errors = [*errors, *judged.failures]
+        # No record of a type it checks, or one that may be its own and would change the
+        # result: only a failure outranks what is not known (decision E2).
+        not_known = [*judged.unseen, *self._doubted(judged.doubts, execution.correlate)]
+        if errors:
+            errors = [*errors, *not_known]
 
         execution.expect, execution.response = expect, response
-        execution.llms, execution.retrievals = list(llms), list(retrievals)
-        execution.tools, execution.passed = list(traces), not errors
+        execution.records = records
+        execution.tools, execution.passed = list(traces), not errors and not not_known
+        if not errors and not_known:
+            execution.in_doubt = not judged.unseen and all(d.without == [] for d in judged.doubts)
+            return unverified("; ".join(not_known))
+        self._rests_on_the_list(expect, passed=not errors)
         duration = (time.time() - start) * 1000
         return TestResult(
             status=Status.FAILED if errors else Status.PASSED,

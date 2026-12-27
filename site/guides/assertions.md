@@ -45,17 +45,29 @@ expect:
 | `imatches`, `not_imatches` | the same, ignoring case. `(?i)` at the start of a pattern does the same in `matches`. |
 | `lt`, `lte`, `gt`, `gte` | is a number below, at most, above, or at least the operand. |
 | `len`, `len_lte` | is a list of exactly, or at most, that many items. |
+| `chars_lte` | is a text of at most that many characters: `text: {chars_lte: 160}`. |
+| `matches_schema` | fits a JSON Schema, written there or in a `.json` file: see [a reply in JSON](#a-reply-in-json-matches-schema). |
 | `in` | equals one of the listed values: `plan: {in: [basic, pro]}`. |
 | `contains_all` | contains each listed item, as `contains` does: every piece of text, or every item of a list. |
 | `any`, `all` | is a list where some item, or every item, matches the operand. The operand is any expected value: an object compared as `params` is, or a matcher. |
 
-A value that has no text form (an object, a list) never satisfies a negative matcher: "it does not contain the card number" is not evidence when there is no text to look at.
+A value that has no text form (an object, a list) never satisfies a negative matcher: "it does not contain the card number" is not evidence when there is no text to look at. The same goes for what it looks for: `null` or an object can be an item of a list, never part of a text, so on a text the check fails.
+
+`not_contains` takes one value. For "none of these words", use a regular expression, `text: {not_matches: "refund|delete"}`, and for the items of a list, `tags: {all: {not_matches: "^(private|internal)$"}}`. `not_contains: [refund, delete]` is refused when the spec loads: it would look for the whole list as one value, which is hardly ever there, so the check would be green on a message that says both.
+
+Put prices, times, phone numbers and codes in quotes. YAML reads `10.00` as the number 10.0, `12:30` as 750, `0123` as 83 and `no` as false, so `text: {contains: 10.00}` would be green on "R$ 10.05". Where a text is looked for (`contains`, `icontains`, their `not_` forms and `contains_all`), a value YAML changes is refused when the spec loads, with its line and the two ways to write it: `"10.00"` for the text, `10.0` for the number. A date needs no quotes: `2026-12-25` is the text it looks like.
+
+A negative holds only when what it looks for is absent. In a list, `42` and `"42"` are different items, but one is no evidence that the other is absent: on `["42"]`, neither `contains: 42` nor `not_contains: 42` holds. The same goes for `10.0` and `"10.00"`, for `true` and `"true"`, and for an object with every field asked for: on `[{id: 1, title: "a"}]`, neither `contains: {id: 1}` nor `not_contains: {id: 1}` holds. To ask for an item with those fields, use `any: {id: 1}`; for one that is that and nothing more, `contains: {equals: {id: 1}}`, or its `not_` form.
+
+In a block of text, write `>-` or `|-`. A plain `>` keeps a line break at the end, and `not_contains` or `not_matches` would look for it too, so the spec is refused.
+
+A key inside `params`, `result` or `returns` is text, as in JSON. YAML reads `1`, `on` and `null` as something else, so write them in quotes (`"on": true`); without them the spec is refused.
 
 An empty text in a matcher (`contains: ""`, `matches: ""`) is refused when the spec loads: `""` is in every text, so it checks nothing. To compare with an empty text, write `{equals: ""}`. An empty object is a check: `options: {}` says that `options` is there and is an object, whatever it holds; `{equals: {}}` says it is an empty one.
 
 A typo in a matcher's name (`not_contian`, `mathces`, `contans`) is refused when the spec loads, with the name it most likely meant. Read as written, it would be an object with that key, and the test would fail on an agent that did the right thing. Two letters swapped count in any name; a letter missing, extra or wrong counts only in the names of 8 letters or more, because in the shorter ones it makes ordinary keys (`math` from `match`, `id` from `in`), and those still compare as written. For an object that really has a key the check refuses, write `{equals: {...}}`.
 
-A name made of the parts of real matchers that is not one (`not_equals`, `not_in`, `len_gte`, `contains_any`) is refused the same way, with the list of the matchers there are: `not_` comes only before `contains` and `matches` and their `i` forms, `len_` only before `lte`, and `_all` only after `contains`. A key counts when it is `not_`, then `len_` or `i`, then the base of a matcher, then `_all` or `_any`; names that only start or end like one (`not_before`, `match_all`, `in_stock`) still compare as written.
+A name made of the parts of real matchers that is not one (`not_equals`, `not_in`, `len_gte`, `contains_any`) is refused the same way, with the list of the matchers there are: `not_` comes only before `contains` and `matches` and their `i` forms, `len_` only before `lte`, and `_all` only after `contains`. A key counts when it is `not_`, then `len_` or `i`, then the base of a matcher, then `_all` or `_any`; names that only start or end like one (`not_before`, `match_all`, `in_stock`) still compare as written. `chars_gt` and `chars_gte` are refused too, and `chars`, `max_chars` and `char_limit` are ordinary keys.
 
 A plural dropped or added (`matchs`, `equal`, `contain`, `not_match`) is a typo too. Two of these are also real argument names, and the value tells them apart. `match` with an object or a list compares as written, so the Elasticsearch query `query: {match: {title: coca}}` is an object with a `match` key, and with any other value it is refused as a typo of `matches`, a number or a date YAML read from a regex without quotes included. `lens` compares as written unless its value is a whole number, 0 or more, which reads as a typo of `len`. For a real `{match: true}` or `{equal: 5}`, write `{equals: {match: true}}`.
 
@@ -146,6 +158,97 @@ expect:
 
 Each condition that fails gets its own line in the output, ending with what the agent said, cut at 300 characters.
 
+### At most this many characters: `chars_lte`
+
+For a channel with a limit, such as an SMS or a post, say how long the reply may be:
+
+```yaml test
+trigger: "Where is my order 1042? Answer in one text message."
+expect:
+  response:
+    contains: "1042"
+    chars_lte: 280
+```
+
+A longer reply fails with its length: `Response has 300 characters, over chars_lte 280.` The same matcher limits a text a tool received or returned, in `params`, `result` and `returns`, and the text of an `error`. Anything that is not a text fails. `len_lte` counts the items of a list and never the characters of a text, so it is refused in `response`.
+
+Characters are Python's code points, with spaces and line breaks, and nothing is trimmed before the count. An "é" written as a letter and an accent counts 2, and an emoji of a family can count 5 or more. A channel that counts bytes or UTF-16 units gives another number, so leave room for it.
+
+The limit is a whole number. It is 1 or more in `response` and `error`, where only an empty text has 0 characters: for an empty reply, write `equals: ""`. In the values of a call, 0 is accepted. There is no minimum: for a text with a fixed size, such as a code, use `matches: '^[0-9]{6}$'`. Like the negative matchers, `chars_lte` alone cannot check [a reply that says nothing](/guides/guardrails#a-reply-that-says-nothing).
+
+Do not write the limit as a regular expression. These three are green on a reply that is too long:
+
+| `matches` | What it lets through |
+|---|---|
+| `.{0,280}` | any reply: it finds 280 characters, or none, inside a longer text |
+| `^.{0,280}` | any reply, for the same reason |
+| `(?m)^.{0,280}$` | a long reply that has one short line |
+
+`^.{0,280}$` fails on a short reply with a line break in it, because `.` does not match one.
+
+### A reply in JSON: `matches_schema`
+
+For an agent that answers in JSON, give the [JSON Schema](https://json-schema.org/) the answer has to fit:
+
+```yaml test
+trigger: "Extract the order from this email: 2 units of A-7, order 1042."
+expect:
+  response:
+    matches_schema:
+      type: object
+      required: [id, items]
+      properties:
+        id: {type: integer}
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [sku, quantity]
+            properties:
+              sku: {type: string}
+              quantity: {type: integer, minimum: 1}
+```
+
+`contains: '"quantity"'` is green when the quantity is `"two"`, and when an item has none. The schema fails, and says where: `Response does not fit the schema at items[0].quantity: 'two' is not of type 'integer' (and 1 more).`
+
+A field that is not in `required` may be missing. `{type: object, properties: {id: {type: integer}}}` is green on `{}`, and on `{"idd": "x"}`. Put a field that has to come in `required`, and add `additionalProperties: false` to refuse a name the schema does not have.
+
+The schema can also be in a file: `matches_schema: schemas/order.json`. The path ends in `.json`, and a relative one starts in the folder highbar runs in, as `agent.traces` does. The file is read once, when the spec loads. Its content is part of what the test measures, so `highbar compare` does not put together two rounds with different schemas.
+
+The whole reply is read as JSON. An empty reply, a sentence before the JSON, or JSON inside a Markdown fence fails with `Response is not JSON`, and so do `NaN` and `Infinity`. When the agent's HTTP body holds the object itself, and not a text with it, as in `{"response": {"id": 1042}}`, set `agent.response` to its path (`response`).
+
+In the values of `params` and `result`, and in `returns`, the value is checked as the tool got it or returned it, and a text that holds JSON is a text:
+
+```yaml test
+trigger: "Which orders are open?"
+expect:
+  function_calls:
+    - name: search_orders
+      params:
+        filter:
+          matches_schema:
+            type: object
+            required: [status]
+            properties:
+              status: {enum: [open, shipped]}
+            additionalProperties: false
+```
+
+JSON Schema itself lets through what its author did not mean: a keyword with a typo is skipped, and `{minimum: 18}` holds on the text `"12"`. So highbar refuses such a schema when the spec loads, with exit code 2, and says what to write. It may refuse one that other tools take:
+
+| Refused | Because |
+|---|---|
+| a keyword that is not in draft 2020-12, such as `requred`, `definitions` or `nullable` | it would be skipped. A key of your own starts with `x-`. |
+| a schema that checks nothing, such as `{}` or a `title` alone | every value fits it |
+| `required`, `properties` or `minProperties` without `type: object`, `items` or `minItems` without `type: array`, `minimum` without `type: number` or `integer`, `pattern` or `maxLength` without `type: string`, and the other keywords that read one type | they hold on a value of any other type. Inside `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else` and `dependentSchemas`, the type of the schema around them counts. |
+| `then` or `else` without `if`, `if` without either, `minContains` or `maxContains` without `contains` | they do nothing alone |
+| a `format` that is not checked, such as `date-time` | any text would fit. The message lists the ones that are: `date`, `email`, `ipv4`, `ipv6`, `regex`, `uuid` and a few more. |
+| a `$ref` that leaves the schema, or that leads to nothing | highbar fetches nothing. Put the part in `$defs`. |
+| a `$schema` of another draft | the same keyword can mean something else there |
+
+`contentEncoding`, `contentMediaType` and `contentSchema` are notes in this draft: they check nothing.
+
 ## How long the reply takes: `max_duration_ms`
 
 `max_duration_ms` fails a test whose reply takes longer than that, so a slower search or a slower model shows up as a red test:
@@ -181,6 +284,8 @@ expect:
 
 A test with no `llm` record of its own is an `error`, never a pass: `fallback: false` would otherwise pass on an agent that records nothing. When another check already failed the test, it stays `failed`, and the missing records are named too.
 
+A record with no test context, next to records that have it, counts for no test, [as a tool call does](/reference/trace-contract#a-record-with-no-context). A test it would change, from passed to failed or the other way, is an `error` that says so. With `max_calls: 1`, a second call made in a thread that lost the context may be this test's or another's. So is the test before it, when the record comes late and would fail it. The run warns once, and only when one of its tests checks these records.
+
 ## What entered the prompt: `retrieval`
 
 A reply that is right can still be right by luck: with two near-identical manuals in the prompt, an agent can quote the right deadline in one round and the wrong one in the next. An agent that records what it put in the prompt, in a [`retrieval` record](/reference/trace-contract#retrieval-what-entered-the-prompt), lets the test check that directly:
@@ -201,7 +306,7 @@ expect:
 - `max_items`, `max_tokens`: for each prompt, one record each. Without a `tokens` of its own, a record's documents' `tokens` add up; when they cannot, the check fails and says so.
 - `chunks_in_order`: each document's chunks went in ascending.
 
-A test with no `retrieval` record of its own is an `error`, never a pass, as with [`llm`](#calls-to-the-model-llm).
+A test with no `retrieval` record of its own is an `error`, never a pass, and one with no test context counts for no test and leaves an `error` where it would change the result, both as with [`llm`](#calls-to-the-model-llm).
 
 ## A check of your own: `check`
 

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import math
 import operator
 import re
 from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
 from highbar._narrow import as_dict, as_list
+from highbar.assertions.schema import SCHEMA_KEY, misfit, parse_json, read_schema
 
 
 def subset_match(expected: dict[str, Any] | None, actual: Any) -> bool:
@@ -91,23 +94,132 @@ def _as_text(actual: Any) -> str | None:
     return None
 
 
+def _same_but_for_type(a: Any, b: Any) -> bool:
+    """A text and the value it writes: "42" and 42, "10.00" and 10.0, "true" and True."""
+    if isinstance(a, str) == isinstance(b, str):
+        return False
+    text, value = (a, b) if isinstance(a, str) else (b, a)
+    if value is None or isinstance(value, bool):
+        return text.casefold() == ("null" if value is None else str(value).casefold())
+    if not isinstance(value, (int, float)):
+        return False
+    try:
+        # Not float(text): two ids of 17 digits that differ in the last one are one float.
+        return Decimal(text) == Decimal(str(value))
+    except InvalidOperation:
+        return False
+
+
+def _in_another_type(value: Any) -> list[Any]:
+    """What a text may write (`"42"`, 42), or the text that writes a scalar."""
+    if isinstance(value, str):
+        try:
+            return [parse_json(value)]
+        except ValueError:
+            return []
+    return [] if isinstance(value, (dict, list, tuple)) else [json.dumps(value)]
+
+
+def _may_be(operand: Any, item: Any, *, ignore_case: bool, whole: bool) -> bool:
+    """The item is not the operand, and no evidence that the operand is absent either.
+
+    It says the same in another type, or it is an object with every field asked for:
+    `{id: 1}` against `{id: 1, title: "x"}`, unless ``whole`` asks for those fields only.
+    """
+    if as_dict(operand) or as_list(operand):
+        return _not_ruled_out(operand, item, ignore_case=ignore_case, whole=whole)
+    return _same_but_for_type(operand, item)
+
+
+def _not_ruled_out(expected: Any, actual: Any, *, ignore_case: bool, whole: bool) -> bool:
+    """`value_match`, where a field that cannot be told counts as one that may match."""
+
+    def again(value: Any, other: Any, *, whole: bool = whole) -> bool:
+        return _not_ruled_out(value, other, ignore_case=ignore_case, whole=whole)
+
+    if not whole and _is_matcher(expected):
+        return all(_may_hold(key, operand, actual) for key, operand in expected.items())
+    fields, actual_fields = as_dict(expected), as_dict(actual)
+    if fields is not None:
+        return (
+            actual_fields is not None
+            and not (whole and len(fields) != len(actual_fields))
+            and all(key in actual_fields for key in fields)
+            and all(again(value, actual_fields[key]) for key, value in fields.items())
+        )
+    items, actual_items = as_list(expected), as_list(actual)
+    if items is not None and actual_items is not None:
+        # A list is compared whole, wherever it is.
+        return len(items) == len(actual_items) and all(
+            again(a, b, whole=True) for a, b in zip(items, actual_items, strict=True)
+        )
+    if isinstance(expected, str) and isinstance(actual, str):
+        if not whole:
+            # `|` keeps the last line break of a block, and the value may not have it.
+            expected, actual = expected.removesuffix("\n"), actual.removesuffix("\n")
+        return expected == actual or (ignore_case and expected.casefold() == actual.casefold())
+    return same_value(expected, actual) or _same_but_for_type(expected, actual)
+
+
+def _may_hold(key: str, operand: Any, actual: Any) -> bool:
+    """Whether a matcher holds, or fails only because the value is of another type."""
+    if _CONDITIONS[key](actual, operand):
+        return True
+    if key in NEGATIVE_KEYS:
+        # Neither it nor its positive holds: the value has no text to look at.
+        return not _CONDITIONS[key.removeprefix("not_")](actual, operand)
+    if key in ("contains", "icontains") and as_list(actual) is not None:
+        return _contains(actual, operand, ignore_case=key == "icontains") is None
+    if key in NUMBER_KEYS and isinstance(actual, str):
+        try:
+            return _CONDITIONS[key](float(actual), operand)
+        except ValueError:
+            return False
+    if key in CHARACTER_KEYS:
+        text = _as_text(actual)
+        return text is not None and _CONDITIONS[key](text, operand)
+    if key == SCHEMA_KEY:
+        return any(misfit(operand, other) is None for other in _in_another_type(actual))
+    if key in ("equals", "in"):
+        options = cast("list[Any]", operand) if key == "in" else [operand]
+        return any(_may_be(option, actual, ignore_case=False, whole=True) for option in options)
+    return False
+
+
+def _whole(operand: Any) -> dict[Any, Any] | None:
+    """The operand as `{equals: value}`: that value as one item, compared whole."""
+    mapping = as_dict(operand)
+    return mapping if mapping is not None and set(mapping) == {"equals"} else None
+
+
 def _contains(actual: Any, operand: Any, *, ignore_case: bool) -> bool | None:
     """Substring for scalars, membership for lists. None when it cannot be evaluated."""
+    whole = _whole(operand)
+    if whole is not None:
+        operand = whole["equals"]
     if isinstance(actual, (list, tuple)):
         items: list[Any] = list(cast("list[Any] | tuple[Any, ...]", actual))
         if ignore_case and isinstance(operand, str):
             folded = operand.casefold()
-            return any(isinstance(item, str) and item.casefold() == folded for item in items)
-        return any(same_value(operand, item) for item in items)
+            found = any(isinstance(item, str) and item.casefold() == folded for item in items)
+        else:
+            found = any(same_value(operand, item) for item in items)
+        if found:
+            return True
+        exact = whole is not None
+        may_be = any(_may_be(operand, i, ignore_case=ignore_case, whole=exact) for i in items)
+        return None if may_be else False
 
+    if whole is not None:
+        return None  # one whole item, of what has no items
     text = _as_text(actual)
-    if text is None or isinstance(operand, bool):
-        # A boolean operand is not text either: `contains: true` held on "untrue".
+    if text is None or isinstance(operand, bool) or not isinstance(operand, (str, int, float)):
+        # Nothing else is text either: `contains: true` held on "untrue", and
+        # `not_contains: [a, b]` looked for "['a', 'b']", which is in no text.
         return None
     needle = str(operand)
-    if ignore_case:
-        return needle.casefold() in text.casefold()
-    return needle in text
+    found = needle.casefold() in text.casefold() if ignore_case else needle in text
+    return None if not found and _same_but_for_type(operand, actual) else found
 
 
 def _positive(ignore_case: bool) -> Callable[[Any, Any], bool]:
@@ -170,6 +282,11 @@ def _length(holds: Callable[[Any, Any], Any]) -> Callable[[Any, Any], bool]:
     return check
 
 
+def _at_most_characters(actual: Any, operand: Any) -> bool:
+    # Texts only (I28), as `len` is for lists only. Code points, line breaks included.
+    return isinstance(actual, str) and len(actual) <= operand
+
+
 def _one_of(actual: Any, operand: Any) -> bool:
     # The same comparison as `equals`, against each listed value.
     return any(same_value(option, actual) for option in operand)
@@ -211,10 +328,12 @@ _TEXT_CONDITIONS: dict[str, Callable[[Any, Any], bool]] = {
     "imatches": _regex_positive(ignore_case=True),
     "not_matches": _regex_negative(ignore_case=False),
     "not_imatches": _regex_negative(ignore_case=True),
+    "chars_lte": _at_most_characters,
 }
 
 # Bounds on a number and on the length of a list (HB-7): "at most 3 documents", "up to
-# 6000 tokens". Only values of params and result have them; a reply and an error are text.
+# 6000 tokens". Only values of params and result have them; a reply and an error are text,
+# and `chars_lte` is their only limit.
 _CONDITIONS: dict[str, Callable[[Any, Any], bool]] = {
     **_TEXT_CONDITIONS,
     "lt": _bound(operator.lt),
@@ -229,23 +348,34 @@ _CONDITIONS: dict[str, Callable[[Any, Any], bool]] = {
     "contains_all": _contains_all,
     "any": _any_item,
     "all": _every_item,
+    # The value itself: an object that arrived as a text does not fit `type: object`.
+    SCHEMA_KEY: lambda actual, operand: misfit(operand, actual) is None,
 }
 
 MATCHER_KEYS = frozenset(_CONDITIONS)
 # What `response` and `error` accept: the matchers that read text.
 TEXT_MATCHER_KEYS = frozenset(_TEXT_CONDITIONS)
+# `response` also takes a schema (I29), and reads the reply as JSON for it.
+RESPONSE_KEYS = TEXT_MATCHER_KEYS | {SCHEMA_KEY}
 # Their operand is a regex, so a spec has to find out it is broken before a run does.
 REGEX_KEYS = ("matches", "imatches", "not_matches", "not_imatches")
 NUMBER_KEYS = ("lt", "lte", "gt", "gte")
 LENGTH_KEYS = ("len", "len_lte")
+# The text matcher whose operand is a number (I28). `len` does not measure a text: a list
+# that arrived as one is the defect it is there to catch.
+CHARACTER_KEYS = ("chars_lte",)
 # Their operand is a list of values: an empty one would make a check that cannot hold
 # (`in`) or cannot fail (`contains_all`).
 LIST_OPERAND_KEYS = ("in", "contains_all")
+# They look for one value in the list or the text, compared as written.
+ONE_VALUE_NEGATIVES = ("not_contains", "not_icontains")
+SUBSTRING_KEYS = ("contains", "icontains", *ONE_VALUE_NEGATIVES)
+NEGATIVE_KEYS = (*ONE_VALUE_NEGATIVES, "not_matches", "not_imatches")
 # Their operand is an expected value for each item, matchers included.
 ITEM_KEYS = ("any", "all")
 
 
-def _is_length(value: Any) -> bool:
+def is_length(value: Any) -> bool:
     """Whether a value can be the operand of a length matcher: a whole number, 0 or more."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
@@ -273,6 +403,9 @@ def _stem(key: str) -> str:
 # so without this check it would silently be compared as a literal.
 _NEAR_MISSES = {_stem(key): key for key in MATCHER_KEYS}
 
+# The likeliest slip of `matches_schema` is two letters away from it (I29).
+_SCHEMA_SLIP = "match_schema"
+
 # The names a typo is checked against (I27). The short ones (in, lt, gt, lte, gte, len,
 # any, all) are left out: one letter from them are ordinary argument names (id, min, many).
 _LONG_MATCHER_KEYS = sorted(key for key in MATCHER_KEYS if len(key) > 3)
@@ -281,6 +414,19 @@ _LONG_MATCHER_KEYS = sorted(key for key in MATCHER_KEYS if len(key) > 3)
 # and `matched` too, `quals` from `equals`. Nothing a tool takes is one letter from
 # `contains` or the `not_` names. Two letters swapped make no word, and count in all.
 _ONE_LETTER_FROM = 8
+
+# A minimum there is no matcher for (I28).
+_CHARACTER_MINIMUMS = ("chars_gt", "chars_gte")
+# Close to `chars_lte` or `matches_schema` in letters and the opposite of it: never a "did
+# you mean".
+_OPPOSITES = frozenset(
+    {*_CHARACTER_MINIMUMS, "chars_min", "not_chars_lte", "not_matches_schema", "not_match_schema"}
+)
+
+
+def is_opposite(key: str) -> bool:
+    """Whether the closest matcher to ``key`` would check the opposite of what it says."""
+    return key.lower().replace("-", "_") in _OPPOSITES
 
 
 def _one_edit(typed: str, name: str) -> bool:
@@ -304,9 +450,13 @@ def _one_edit(typed: str, name: str) -> bool:
 
 def _intended_matcher(key: str) -> str | None:
     """The matcher a key that is not one was most likely meant to be, if any."""
+    if is_opposite(key):
+        return None
     stem = _stem(key)
     if stem in _NEAR_MISSES:
         return _NEAR_MISSES[stem]
+    if stem == _SCHEMA_SLIP:
+        return SCHEMA_KEY
     # A typo the folding misses, `not_contian` or `mathces`, compared as typed and as a
     # stem, so a plural on top of it (`contians`) is still one letter off.
     typed = key.lower().replace("-", "_")
@@ -339,14 +489,14 @@ def _strip_affixes(name: str) -> str:
 _BASES = frozenset(_strip_affixes(key) for key in MATCHER_KEYS)
 # A dropped plural (`not_equal`) counts only at the end of a key: `match_all` is an
 # Elasticsearch query, not `matches_all`.
-_FINAL_BASES = _BASES | {_stem(base) for base in _BASES}
+_FINAL_BASES = _BASES | {_stem(base) for base in _BASES} | {_SCHEMA_SLIP}
 
 
 def _is_base(rest: str) -> bool:
     for suffix in _SUFFIXES:
         if rest.endswith(suffix) and rest[: -len(suffix)] in _BASES:
             return True
-    return rest in _FINAL_BASES
+    return rest in _FINAL_BASES or rest in _CHARACTER_MINIMUMS
 
 
 def _built_like_a_matcher(key: str) -> bool:
@@ -369,7 +519,7 @@ def _is_a_word(key: str, value: Any) -> bool:
     """
     if key == "match":
         return isinstance(value, (dict, list))
-    return key == "lens" and not _is_length(value)
+    return key == "lens" and not is_length(value)
 
 
 def validate_expected(expected: Any, where: str) -> None:
@@ -419,12 +569,27 @@ def validate_expected(expected: Any, where: str) -> None:
         return
 
     # A matcher. The operand of `equals` is a literal and is deliberately not inspected.
-    for key in TEXT_MATCHER_KEYS - {"equals"}:
+    for key in TEXT_MATCHER_KEYS - {"equals", *CHARACTER_KEYS}:
         if mapping.get(key) == "":
             # "" is in every text and an empty pattern matches every text: a positive check
             # that cannot fail, or a negative one that cannot pass, as `response` refuses.
             msg = f"{where}: '{key}' cannot be empty"
             raise ValueError(msg)
+
+    for key in ONE_VALUE_NEGATIVES:
+        operand = mapping.get(key)
+        if as_list(operand) is not None or (_is_matcher(operand) and _whole(operand) is None):
+            # Written to say "none of these", and green on a list that has one of them:
+            # the operand is compared whole with each item.
+            msg = (
+                f"{where}: '{key}' looks for one value as written, so {operand!r} would "
+                "hardly ever fail; for none of several texts use not_matches: 'a|b' "
+                "(inside 'all' for the items of a list), and for this value as one item "
+                "{equals: ...}"
+            )
+            raise ValueError(msg)
+        # Matched against each item, so a matcher in it is one, and so is a misspelled one.
+        validate_expected(operand, f"{where}.{key}")
 
     for key in REGEX_KEYS:
         if key not in mapping:
@@ -452,11 +617,11 @@ def validate_expected(expected: Any, where: str) -> None:
             msg = f"{where}: '{key}' needs a finite number, got {bound!r}"
             raise ValueError(msg)
 
-    for key in LENGTH_KEYS:
+    for key in (*LENGTH_KEYS, *CHARACTER_KEYS):
         if key not in mapping:
             continue
         size = mapping[key]
-        if not _is_length(size):
+        if not is_length(size):
             msg = f"{where}: '{key}' needs a whole number, 0 or more, got {size!r}"
             raise ValueError(msg)
 
@@ -477,3 +642,24 @@ def validate_expected(expected: Any, where: str) -> None:
             msg = f"{where}: '{key}' needs something to match in each item, got {{}}"
             raise ValueError(msg)
         validate_expected(mapping[key], f"{where}.{key}")
+
+
+def read_schemas(expected: Any, where: str) -> Any:
+    """``expected`` with the schema of each `matches_schema` read, and refused if it is bad.
+
+    It goes where ``validate_expected`` finds a matcher, and is called after it. What the
+    test keeps is the schema and not its path: a file that changes gives another
+    ``definition_sha256``, and no check changes during a run.
+    """
+    mapping = as_dict(expected)
+    if mapping is None:
+        return expected
+    if not _is_matcher(mapping):
+        return {key: read_schemas(value, f"{where}.{key}") for key, value in mapping.items()}
+    read = dict(mapping)
+    for key, operand in mapping.items():
+        if key == SCHEMA_KEY:
+            read[key] = read_schema(operand, f"{where}.{key}")
+        elif key in ITEM_KEYS or key in ONE_VALUE_NEGATIVES:
+            read[key] = read_schemas(operand, f"{where}.{key}")
+    return read

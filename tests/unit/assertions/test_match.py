@@ -161,6 +161,9 @@ _PLURAL_SLIPS = [
     ("ltes", "lt"),
     ("ltees", "lte"),
     ("len_ltees", "len_lte"),
+    ("chars_ltees", "chars_lte"),
+    ("matches_schemas", "matches_schema"),
+    ("matches_schemaes", "matches_schema"),
     ("contains_alls", "contains_all"),
     ("contains_alles", "contains_all"),
     ("icontain", "icontains"),
@@ -295,7 +298,7 @@ class TestValidateExpected:
             ValueError,
             match=(
                 rf"params\.order_id: unknown matcher '{key}' — highbar has no matcher by "
-                r"that name \(the matchers are all, any, contains, .*, not_matches\)\. "
+                r"that name \(the matchers are all, any, chars_lte, contains, .*, not_matches\)\. "
                 r"For a literal dict with this key, wrap it as \{equals: \{\.\.\.\}\}$"
             ),
         ):
@@ -438,7 +441,7 @@ class TestValidateExpected:
             if typed not in MATCHER_KEYS and _stem(typed) in _NEAR_MISSES
         }
         assert reached == {key for key, _ in _PLURAL_SLIPS} | {"match", "lens"}
-        assert len(reached) == 35
+        assert len(reached) == 38
 
     @pytest.mark.parametrize("key", ["not_equal", "iequal"])
     def test_i57_a_word_inside_a_matcher_name_is_still_refused(self, key: str) -> None:
@@ -905,3 +908,229 @@ class TestHB46ABooleanHasNoText:
         assert subset_match({"x": {"matches": r"^\d+\.5$"}}, {"x": 2.5}) is True
         assert subset_match({"x": {"not_contains": "x"}}, {"x": "abc"}) is True
         assert subset_match({"x": {"contains": True}}, {"x": [False, True]}) is True
+
+
+class TestAnOperandThatIsNotText:
+    """An operand with no text form read as its Python repr: `not_contains: [refund, delete]`
+    looked for "['refund', 'delete']", which no text has, so the check was green on a text
+    that said both. It cannot be evaluated: positive and negative checks fail.
+    """
+
+    @pytest.mark.parametrize("name", ["not_contains", "not_icontains"])
+    @pytest.mark.parametrize("operand", [None, ["refund", "delete"], {"word": "refund"}])
+    def test_a_negative_does_not_hold_on_a_text(self, name: str, operand: object) -> None:
+        assert subset_match({"x": {name: operand}}, {"x": "I will refund and delete"}) is False
+
+    @pytest.mark.parametrize(
+        ("matcher", "actual"),
+        [
+            ({"contains": None}, "None of it"),
+            ({"icontains": None}, "none of it"),
+            ({"contains": ["a"]}, "['a']"),
+            ({"contains_all": [None]}, "None of it"),
+        ],
+    )
+    def test_a_positive_does_not_hold_on_its_repr(
+        self, matcher: dict[str, object], actual: str
+    ) -> None:
+        assert subset_match({"x": matcher}, {"x": actual}) is False
+
+    def test_a_list_can_still_be_asked_for_a_null_or_an_object(self) -> None:
+        assert subset_match({"x": {"not_contains": None}}, {"x": ["a"]}) is True
+        assert subset_match({"x": {"not_contains": None}}, {"x": ["a", None]}) is False
+        assert subset_match({"x": {"contains": {"id": 1}}}, {"x": [{"id": 1}]}) is True
+        assert subset_match({"x": {"not_contains": {"id": 1}}}, {"x": [{"id": 1}]}) is False
+
+
+class TestTheSameValueOfAnotherTypeInAList:
+    """`not_contains: 42` held on `["42"]`: a model that writes the id as text got past it.
+    Neither check holds: the item is not equal, and it cannot be said to be something else.
+    """
+
+    @pytest.mark.parametrize("name", ["not_contains", "not_icontains"])
+    @pytest.mark.parametrize(
+        ("operand", "items"), [(42, ["42"]), ("42", [42]), (1.5, ["a", "1.5"]), ("42", ["7", 42])]
+    )
+    def test_a_negative_does_not_hold(self, name: str, operand: object, items: object) -> None:
+        assert subset_match({"x": {name: operand}}, {"x": items}) is False
+
+    @pytest.mark.parametrize("name", ["contains", "icontains"])
+    def test_a_positive_does_not_hold_either(self, name: str) -> None:
+        assert subset_match({"x": {name: 42}}, {"x": ["42"]}) is False
+        assert subset_match({"x": {name: "42"}}, {"x": [42]}) is False
+
+    def test_an_equal_item_decides(self) -> None:
+        assert subset_match({"x": {"contains": 42}}, {"x": ["42", 42]}) is True
+        assert subset_match({"x": {"not_contains": 42}}, {"x": ["42", 42]}) is False
+
+    def test_another_value_is_still_another_value(self) -> None:
+        assert subset_match({"x": {"not_contains": 42}}, {"x": ["7", 7, None, True]}) is True
+        assert subset_match({"x": {"not_contains": "yes"}}, {"x": [True, None, {"a": 1}]}) is True
+        assert subset_match({"x": {"not_contains": 42}}, {"x": []}) is True
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            (10.0, "10.00"),
+            (10.0, "10"),
+            (42, "42.0"),
+            (7, "007"),
+            ("10.50", 10.5),
+            (True, "true"),
+            (False, "False"),
+            ("true", True),
+            (None, "null"),
+        ],
+    )
+    def test_the_same_value_written_otherwise(self, operand: object, item: object) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": ["a", item]}) is False
+        assert subset_match({"x": {"contains": operand}}, {"x": ["a", item]}) is False
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            # As floats these two ids are the same number.
+            (9007199254740992, "9007199254740993"),
+            (10.1, "10.10001"),
+            (1, "one"),
+            (1, "sNaN"),
+            (1, ""),
+            (True, "yes"),
+        ],
+    )
+    def test_a_text_that_says_something_else(self, operand: object, item: object) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": [item]}) is True
+
+    def test_a_single_value_follows_the_list(self) -> None:
+        assert subset_match({"x": {"not_contains": "10.00"}}, {"x": 10.0}) is False
+        assert subset_match({"x": {"not_contains": 10.0}}, {"x": "10"}) is False
+        assert subset_match({"x": {"not_contains": "10.00"}}, {"x": 11.0}) is True
+
+
+class TestAnObjectLookedForInAList:
+    """`not_contains: {id: 1}` held on `[{id: 1, title: x}]`, compared whole with each item.
+    An item with every field asked for is no evidence that the object is absent.
+    """
+
+    @pytest.mark.parametrize(
+        "operand", [{"id": 1}, {"title": {"contains": "refund"}}, {"id": 1, "title": "refund"}]
+    )
+    def test_a_negative_does_not_hold(self, operand: object) -> None:
+        items = [{"id": 2, "title": "a", "n": 0}, {"id": 1, "title": "refund", "n": 0}]
+
+        assert subset_match({"x": {"not_contains": operand}}, {"x": items}) is False
+        assert subset_match({"x": {"not_icontains": operand}}, {"x": items}) is False
+
+    def test_an_object_that_no_item_has_is_absent(self) -> None:
+        items = [{"id": 2, "title": "a"}, "refund", None]
+
+        assert subset_match({"x": {"not_contains": {"id": 1}}}, {"x": items}) is True
+        assert subset_match({"x": {"not_contains": {"id": 2, "title": "b"}}}, {"x": items}) is True
+
+    def test_contains_still_asks_for_the_whole_object(self) -> None:
+        assert subset_match({"x": {"contains": {"id": 1}}}, {"x": [{"id": 1, "n": 0}]}) is False
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            ({"id": 1}, {"id": "1"}),
+            ({"id": {"equals": 1}}, {"id": "1"}),
+            ({"id": {"in": [1, 2]}}, {"id": "2"}),
+            ({"price": {"gt": 100}}, {"price": "150"}),
+            ({"id": 1, "note": {"not_contains": "paid"}}, {"id": 1, "note": None}),
+            ({"id": 1, "note": {"not_matches": "paid"}}, {"id": 1, "note": True}),
+            ({"by": {"id": 1}}, {"by": {"id": "1", "n": 0}}),
+        ],
+    )
+    def test_a_field_that_cannot_be_told_is_not_absence(
+        self, operand: dict[str, object], item: dict[str, object]
+    ) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": [item]}) is False
+        assert subset_match({"x": {"contains": operand}}, {"x": [item]}) is False
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            ({"price": {"gt": 100}}, {"price": "50"}),
+            ({"price": {"gt": 100}}, {"price": None}),
+            ({"price": {"gt": 100}}, {"price": "a lot"}),
+            ({"title": {"contains": "refund"}}, {"title": None}),
+            ({"id": 1, "note": {"not_contains": "paid"}}, {"id": 1, "note": "paid"}),
+            ({"by": {"id": 1}}, {"by": 1}),
+            ({"by": {}}, {"by": None}),
+        ],
+    )
+    def test_a_field_that_says_otherwise_is(
+        self, operand: dict[str, object], item: dict[str, object]
+    ) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": [item]}) is True
+
+    def test_not_icontains_ignores_the_case_of_a_field(self) -> None:
+        assert subset_match({"x": {"not_icontains": {"n": "ANA"}}}, {"x": [{"n": "ana"}]}) is False
+        assert subset_match({"x": {"not_contains": {"n": "ANA"}}}, {"x": [{"n": "ana"}]}) is True
+
+    @pytest.mark.parametrize("name", ["not_contains", "not_icontains"])
+    def test_a_last_line_break_is_no_difference_in_a_field(self, name: str) -> None:
+        """`content: |` keeps one, and the file may have it or not: neither is absence."""
+        for asked, came in (("hello\n", "hello"), ("hello", "hello\n"), ("hello\n", "hello\n")):
+            operand = {"path": "a.txt", "content": asked}
+            files = [{"path": "a.txt", "content": came}]
+            assert subset_match({"x": {name: operand}}, {"x": files}) is False
+        other = [{"path": "a.txt", "content": "bye\n"}]
+        operand = {"path": "a.txt", "content": "hello\n"}
+        assert subset_match({"x": {name: operand}}, {"x": other}) is True
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            ({"by": {"equals": {"id": 1}}}, {"by": {"id": "1"}}),
+            ({"tags": {"contains": "42"}}, {"tags": [42]}),
+            ({"ids": [1, 2]}, {"ids": ["1", "2"]}),
+        ],
+    )
+    def test_nor_is_what_a_matcher_or_a_list_in_a_field_cannot_tell(
+        self, operand: object, item: object
+    ) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": [item]}) is False
+
+    @pytest.mark.parametrize(
+        ("operand", "item"),
+        [
+            ({"note": {"contains": "refund"}}, {"note": None}),
+            ({"note": {"contains": "\n"}}, {"note": "one line"}),
+            ({"note": {"matches": "END\n"}}, {"note": "ENDING"}),
+            ({"note": "a"}, {"note": "a\n\n"}),
+            ({"ids": [1, 2]}, {"ids": ["1"]}),
+            ({"ids": [1, 2]}, {"ids": ["1", "3"]}),
+        ],
+    )
+    def test_what_such_a_field_says_otherwise_is(self, operand: object, item: object) -> None:
+        assert subset_match({"x": {"not_contains": operand}}, {"x": [item]}) is True
+
+    def test_the_whole_item_in_another_type_or_case_is_not_absent_either(self) -> None:
+        exact = {"not_contains": {"equals": {"id": 1}}}
+        assert subset_match({"x": exact}, {"x": [{"id": "1"}]}) is False
+        assert subset_match({"x": exact}, {"x": [{"id": "1", "title": "a"}]}) is True
+        rows = {"not_contains": {"equals": [1, 2]}}
+        assert subset_match({"x": rows}, {"x": [["1", "2"]]}) is False
+        name = {"not_icontains": {"equals": {"name": "anna"}}}
+        assert subset_match({"x": name}, {"x": [{"name": "Anna"}]}) is False
+
+    @pytest.mark.parametrize("name", ["contains", "icontains", "not_contains", "not_icontains"])
+    @pytest.mark.parametrize("value", ["", "ab", 1])
+    def test_a_text_has_no_items_to_ask_for(self, name: str, value: object) -> None:
+        """`contains: {equals: ""}` held on every text."""
+        assert subset_match({"x": {name: {"equals": value}}}, {"x": "xab1x"}) is False
+
+    def test_equals_asks_for_the_whole_item(self) -> None:
+        """The way out for an object that looks like a matcher, and for a list of lists."""
+        whole = {"not_contains": {"equals": {"id": 1}}}
+        assert subset_match({"x": whole}, {"x": [{"id": 1, "title": "a"}]}) is True
+        assert subset_match({"x": whole}, {"x": [{"id": 1}]}) is False
+        assert subset_match(
+            {"x": {"contains": {"equals": {"match": "x"}}}}, {"x": [{"match": "x"}]}
+        )
+        rows = {"not_contains": {"equals": [1, 2]}}
+        assert subset_match({"x": rows}, {"x": [[1, 2], [3]]}) is False
+        assert subset_match({"x": rows}, {"x": [[1], [2]]}) is True
+        assert subset_match({"x": {"not_contains": {"equals": 42}}}, {"x": ["42"]}) is False

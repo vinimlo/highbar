@@ -198,6 +198,36 @@ class TestTheProxysCountHolds:
         assert first.status is Status.FAILED, first.errors
         assert "after the test's window closed" in "; ".join(first.errors)
 
+    def test_a_late_proxy_record_counts_for_its_test_with_a_key_of_the_specs(self) -> None:
+        """The proxy writes the test id under `test`, whatever key agent.correlate names."""
+        agent = _agent(([_model_call(100)], None), ([], None), late=[_model_call(900)])
+
+        summary = _run(
+            [_budgeted(), _budgeted(name="next")],
+            agent,
+            proxy=_Proxy(),
+            correlate={"conversation": "{{test.id}}"},
+        )
+
+        assert [test.status for test in summary.tests] == [Status.FAILED, Status.ERROR]
+
+    def test_a_late_proxy_record_counts_for_its_test_beside_a_key_it_never_has(self) -> None:
+        """The proxy writes `test` and nothing else, so no late call of its was ever counted. No
+        warning asks for the key: the record is highbar's own."""
+        agent = _agent(([_model_call(100)], None), ([], None), late=[_model_call(900)])
+        reporter = MagicMock()
+
+        summary = _run(
+            [_budgeted(), Case(trigger="t", expect=Expect(response=SAYS_OK))],
+            agent,
+            proxy=_Proxy(),
+            correlate={"test": "{{test.id}}", "env": "ci"},
+            reporter=reporter,
+        )
+
+        assert [test.status for test in summary.tests] == [Status.FAILED, Status.PASSED]
+        assert not any("a late record" in warning for warning in _warnings(reporter))
+
 
 class TestUnread:
     def test_hb30_an_unread_model_call_leaves_the_budget_error_never_zero(self) -> None:
