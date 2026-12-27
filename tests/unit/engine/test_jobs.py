@@ -143,6 +143,8 @@ class _Agent:
         window = Window(
             tools=[tool for w in windows for tool in w.tools],
             turns=[turn for w in windows for turn in w.turns],
+            llms=[call for w in windows for call in w.llms],
+            retrievals=[record for w in windows for record in w.retrievals],
             hellos=[Hello(ts=0.0, sdk="highbar-python/test", pid=1)],
             end=end,
         )
