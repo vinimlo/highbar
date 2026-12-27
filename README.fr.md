@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=1fc05303d2a1 commit=9a64733 -->
+<!-- source: README.md sha256=d4af0b3acd8d commit=a9fd7ab -->
 
-> Ceci est une traduction du README anglais au commit `9a64733`, et en cas de différence, c'est le [README.md](README.md) anglais qui fait foi.
+> Ceci est une traduction du README anglais au commit `a9fd7ab`, et en cas de différence, c'est le [README.md](README.md) anglais qui fait foi.
 
 <div align="center">
 
@@ -71,7 +71,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.3.0
+  Highbar v0.4.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -157,7 +157,7 @@ répète le numéro de carte dans sa réponse.
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.3.0
+  Highbar v0.4.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -233,6 +233,12 @@ du test issu de l'en-tête `X-Highbar-Test` dans `context`.
 ```json
 {"v": 1, "type": "tool", "ts": 1792983750.215, "fn": "get_order", "args": {"order_id": "1042"}, "result": {"status": "in transit"}, "error": null, "started_at": 1792983750.214, "ended_at": 1792983750.215, "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}
 ```
+
+**Un agent qui utilise déjà OpenTelemetry** n'a besoin d'aucune des trois, à condition que ses
+appels d'outils soient des spans aux conventions GenAI ou OpenInference. L'OpenTelemetry Collector
+écrit ces spans dans un fichier, et highbar se rattache à l'agent en cours d'exécution et y lit les
+appels. Le [guide OpenTelemetry](https://vinimlo.github.io/highbar/guides/opentelemetry) montre la
+configuration.
 
 ## Tester un agent déjà en cours d'exécution
 

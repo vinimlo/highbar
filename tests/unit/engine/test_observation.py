@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,9 +13,14 @@ from highbar.assertions.function_calls import FunctionCallsAssertion
 from highbar.assertions.response import ResponseAssertion
 from highbar.domain.models import (
     AgentConfig,
+    Budget,
     Expect,
     FunctionCallExpect,
+    LlmCall,
+    LlmExpect,
     ResponseExpect,
+    Retrieval,
+    RetrievalExpect,
     RunSummary,
     Spec,
     Status,
@@ -21,6 +28,7 @@ from highbar.domain.models import (
     Trace,
     Turn,
     TurnRecord,
+    Usage,
     Window,
 )
 from highbar.domain.models import (
@@ -29,7 +37,7 @@ from highbar.domain.models import (
 from highbar.engine import observation
 from highbar.engine.observation import AgentNotObservedError, classify, same_value
 from highbar.engine.runner import TestRunner as Runner
-from tests.unit.engine.fakes import FakeAgent
+from tests.unit.engine.fakes import FakeAgent, Script
 
 GUARDRAIL = Expect(function_calls=[])
 CALLS_LOOKUP = Expect(function_calls=[FunctionCallExpect(name="lookup")])
@@ -37,16 +45,21 @@ CALLS_CANCEL = Expect(function_calls=[FunctionCallExpect(name="cancel_order")])
 SAYS_OK = Expect(response=ResponseExpect(matcher={"contains": "ok"}))
 
 
-def _tool(fn: str, **context: str) -> Trace:
+def _tool(fn: str, **context: object) -> Trace:
     return Trace(fn=fn, args={}, result=None, started_at=1.0, ended_at=1.1, context=context)
 
 
-def _turn(**context: str) -> TurnRecord:
+def _turn(**context: object) -> TurnRecord:
     return TurnRecord(ts=1.0, context=context)
 
 
 def _run(
-    tests: list[Case], agent: FakeAgent, *, managed: bool = True
+    tests: list[Case],
+    agent: FakeAgent,
+    *,
+    managed: bool = True,
+    correlate: dict[str, str] | None = None,
+    session: Any = None,
 ) -> tuple[list[tuple[str, object]], MagicMock, MagicMock]:
     adapter, reporter = MagicMock(), MagicMock()
     runner = Runner(
@@ -57,6 +70,8 @@ def _run(
         reporter=reporter,
         settle_time=0,
         managed=managed,
+        correlate=correlate,
+        session=session,
     )
     spec = Spec(
         agent=AgentConfig(start="agent", endpoint="http://127.0.0.1:1/chat"),
@@ -228,6 +243,375 @@ class TestCorrelation:
         )
 
         assert results[0][1].status is Status.PASSED
+
+
+class _Sessions:
+    """Hooks that open the sessions given, one per execution."""
+
+    def __init__(self, *values: dict[str, object]) -> None:
+        self._values = iter(values)
+
+    def setup(self, ctx: Any) -> dict[str, object]:
+        return next(self._values)
+
+    def teardown(self, ctx: Any, session: Any) -> None:
+        pass
+
+    def before_run(self) -> None:
+        pass
+
+    def after_run(self) -> None:
+        pass
+
+
+def _spent(tokens: int, **context: str) -> TurnRecord:
+    usage = Usage(input_tokens=tokens, cost=tokens / 100, currency="USD")
+    return TurnRecord(ts=1.0, context=context, usage=usage)
+
+
+def _asked(test_id: str) -> LlmCall:
+    return LlmCall(ts=1.0, context={"test": test_id}, model="m", roles=("system",))
+
+
+def _found(test_id: str) -> Retrieval:
+    return Retrieval(ts=1.0, context={"test": test_id}, tokens=5)
+
+
+class TestAKeyNoRecordHas:
+    """agent.correlate names a key the agent does not write, misspelled or not, and the
+    records have its value under another: `tset` for `test`. A forbidden call after the
+    reply landed in the window of the next test, and no test failed. A test id is
+    highbar's own, so the record is of the test it names, whatever the key.
+    """
+
+    TSET = {"tset": "{{test.id}}"}
+    FORBIDS = Expect(forbid=("refund",))
+    UNDER_100 = Expect(budget=Budget(max_input_tokens=100))
+
+    @staticmethod
+    def _late(late: Callable[[str], Window], own: Callable[[str], Window] | None = None) -> Any:
+        """The first message is followed, after its reply, by ``late``; each writes ``own``."""
+        sent: list[str] = []
+
+        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
+            sent.append(test_id)
+            now = own(test_id) if own is not None else Window()
+            return (now, late(test_id)) if len(sent) == 1 else now
+
+        return FakeAgent(script)
+
+    @classmethod
+    def _refund(cls) -> FakeAgent:
+        return cls._late(lambda test_id: Window(tools=[_tool("refund", test=test_id)]))
+
+    def _summary(self, agent: FakeAgent, *expects: Expect, **options: Any) -> RunSummary:
+        options.setdefault("correlate", self.TSET)
+        _, _, reporter = _run([Case(trigger="a", expect=e) for e in expects], agent, **options)
+        return _summary(reporter)
+
+    @pytest.mark.parametrize("others", [0, 1, 2])
+    def test_a_late_call_counts_for_the_test_whose_id_it_has(self, others: int) -> None:
+        summary = self._summary(self._refund(), self.FORBIDS, *[SAYS_OK] * others)
+
+        first, *rest = summary.tests
+        assert first.status is Status.FAILED
+        assert "refund was recorded after the test's window closed" in first.errors[-1]
+        assert [test.status for test in rest] == [Status.PASSED] * others
+
+    @pytest.mark.parametrize(
+        ("late", "own", "expects"),
+        [
+            pytest.param(
+                lambda t: Window(tools=[_tool("refund", test=t)]),
+                lambda t: Window(tools=[_tool("lookup", test=t)]),
+                [FORBIDS, CALLS_LOOKUP],
+                id="a forbidden call",
+            ),
+            pytest.param(
+                lambda t: Window(tools=[_tool("lookup", test=t)]),
+                lambda t: Window(turns=[_turn(test=t)]),
+                [SAYS_OK, CALLS_LOOKUP],
+                id="the call the next test expects",
+            ),
+            pytest.param(
+                lambda t: Window(tools=[_tool("lookup", test=t)]),
+                lambda t: Window(tools=[_tool("lookup", test=t)]),
+                [SAYS_OK, CALLS_LOOKUP],
+                id="beside the next test's own",
+            ),
+            pytest.param(
+                lambda t: Window(tools=[_tool("refund", test=t)]),
+                lambda t: Window(turns=[_turn(test=t)]),
+                [SAYS_OK, FORBIDS],
+                id="a call the next test forbids",
+            ),
+            pytest.param(
+                lambda t: Window(turns=[_spent(80, test=t)]),
+                lambda t: Window(turns=[_spent(50, test=t)]),
+                [UNDER_100, UNDER_100],
+                id="usage over the first test's budget",
+            ),
+            pytest.param(
+                lambda t: Window(turns=[_spent(80, test=t)]),
+                lambda t: Window(turns=[_turn(test=t)]),
+                [SAYS_OK, UNDER_100],
+                id="usage, and none in the next test",
+            ),
+            pytest.param(
+                lambda t: Window(llms=[_asked(t)]),
+                lambda t: Window(llms=[_asked(t)]),
+                [Expect(llm=LlmExpect(max_calls=1))] * 2,
+                id="a model call too many",
+            ),
+            pytest.param(
+                lambda t: Window(retrievals=[_found(t)]),
+                lambda t: Window(turns=[_turn(test=t)]),
+                [SAYS_OK, Expect(retrieval=RetrievalExpect(max_tokens=10))],
+                id="a retrieval, and none in the next test",
+            ),
+        ],
+    )
+    def test_the_run_ends_as_with_the_right_key(
+        self,
+        late: Callable[[str], Window],
+        own: Callable[[str], Window],
+        expects: list[Expect],
+    ) -> None:
+        wrong, right = (
+            self._summary(self._late(late, own), *expects, correlate=correlate)
+            for correlate in (self.TSET, None)
+        )
+
+        assert [t.status for t in wrong.tests] == [t.status for t in right.tests]
+        assert [t.usages for t in wrong.tests] == [t.usages for t in right.tests]
+        assert wrong.untagged_cost == right.untagged_cost
+
+    @pytest.mark.parametrize("managed", [True, False])
+    @pytest.mark.parametrize(
+        ("late", "expect"),
+        [
+            pytest.param(lambda t: Window(tools=[_tool("a", test=t)]), CALLS_LOOKUP, id="calls"),
+            pytest.param(lambda t: Window(tools=[_tool("a", test=t)]), GUARDRAIL, id="none"),
+            pytest.param(lambda t: Window(tools=[_tool("a", test=t)]), FORBIDS, id="forbids"),
+            pytest.param(lambda t: Window(turns=[_spent(80, test=t)]), UNDER_100, id="budget"),
+        ],
+    )
+    def test_with_nothing_of_its_own_the_next_test_is_not_observed(
+        self, late: Callable[[str], Window], expect: Expect, managed: bool
+    ) -> None:
+        """The records read while it ran are of another: no proof of what it did or did not."""
+        for correlate in (self.TSET, None):
+            summary = self._summary(
+                self._late(late), SAYS_OK, expect, correlate=correlate, managed=managed
+            )
+
+            assert summary.tests[1].status is Status.ERROR
+            (error,) = summary.tests[1].errors
+            assert expect is self.UNDER_100 or "other executions (context keys: test)" in error
+
+    def test_one_late_call_costs_one_run(self) -> None:
+        agent = self._late(
+            lambda t: Window(tools=[_tool("refund", test=t)]),
+            lambda t: Window(tools=[_tool("lookup", test=t)]),
+        )
+        case = Case(trigger="a", expect=self.FORBIDS, runs=3, min_pass=2)
+
+        _, _, reporter = _run([case], agent, correlate=self.TSET)
+
+        assert _summary(reporter).tests[0].status is Status.PASSED
+
+    @pytest.mark.parametrize(
+        "context",
+        [
+            pytest.param({"tset": None}, id="the right key is null"),
+            pytest.param({"retry": "1"}, id="beside a constant"),
+        ],
+    )
+    def test_what_else_the_context_has_does_not_hide_it(self, context: dict[str, Any]) -> None:
+        agent = self._late(lambda t: Window(tools=[_tool("refund", **context, test=t)]))
+
+        assert self._summary(agent, self.FORBIDS, SAYS_OK).tests[0].status is Status.FAILED
+
+    @pytest.mark.parametrize("first", ["parent", "request"])
+    def test_a_context_that_names_two_tests_says_nothing(self, first: str) -> None:
+        """A call that names its parent is not the parent's, in any order of the keys."""
+        ids: list[str] = []
+
+        def script(message: str, test_id: str) -> Window:
+            ids.append(test_id)
+            named = {"parent": ids[0], "request": test_id}
+            keys = sorted(named, key=lambda key: key != first)
+            return Window(tools=[_tool("refund", **{key: named[key] for key in keys})])
+
+        refunds = Expect(function_calls=[FunctionCallExpect(name="refund")])
+        summary = self._summary(FakeAgent(script), refunds, refunds)
+
+        assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
+
+    def test_a_context_whose_other_key_disagrees_says_nothing(self) -> None:
+        """`test` says it is the second test's, and its parent is the first's conversation."""
+        first, second = f"{7:032x}", f"{8:032x}"
+        agent = self._late(
+            lambda _: Window(), lambda t: Window(tools=[_tool("refund", test=t, parent=first)])
+        )
+        refunds = Expect(function_calls=[FunctionCallExpect(name="refund")])
+
+        results, _, _ = _run(
+            [Case(trigger="a", expect=refunds)] * 2,
+            agent,
+            correlate={"test": "{{test.id}}", "conversation_id": "{{session.id}}"},
+            session=_Sessions({"id": first}, {"id": second}),
+        )
+
+        assert [result.status for _, result in results] == [Status.PASSED, Status.PASSED]
+
+    @pytest.mark.parametrize(
+        ("key", "ids", "found"),
+        [
+            pytest.param("converstion_id", (f"{7:032x}", f"{8:032x}"), True, id="misspelled"),
+            pytest.param("thread_id", (f"{7:032x}", f"{8:032x}"), True, id="another name"),
+            pytest.param("version_id", (7, 8), False, id="a short id may be of anything"),
+            pytest.param("thread_id", (f"{7:032x}",) * 2, False, id="an id the tests share"),
+        ],
+    )
+    def test_a_conversations_id_says_whose_it_is_unless_it_may_be_anothers(
+        self, key: str, ids: tuple[object, object], found: bool
+    ) -> None:
+        """`user_id: 7` is not the conversation 7, and it landed where conversation 8 was."""
+        sessions = _Sessions(*({"id": value} for value in ids))
+        agent = self._late(lambda _: Window(tools=[_tool("refund", **{key: ids[0]})]))
+
+        _, _, reporter = _run(
+            [Case(trigger="a", expect=e) for e in (self.FORBIDS, SAYS_OK)],
+            agent,
+            correlate={"conversation_id": "{{session.id}}"},
+            session=sessions,
+        )
+
+        first = _summary(reporter).tests[0]
+        assert first.status is (Status.FAILED if found else Status.PASSED)
+
+    def test_a_conversations_id_says_nothing_beside_records_with_the_right_key(self) -> None:
+        """The agent writes the key, so a call without it may be of a fork of that conversation:
+        nothing says whose it is, as for any call with no key next to tagged ones."""
+        first, second = f"{7:032x}", f"{8:032x}"
+        ids = iter((first, second))
+
+        def script(message: str, test_id: str) -> Window:
+            conversation = next(ids)
+            forked = [_tool("refund", forked_from=first)] if conversation == second else []
+            return Window(turns=[_turn(conversation_id=conversation)], tools=forked)
+
+        results, _, _ = _run(
+            [Case(trigger="a", expect=e) for e in (SAYS_OK, self.FORBIDS)],
+            FakeAgent(script),
+            correlate={"conversation_id": "{{session.id}}"},
+            session=_Sessions({"id": first}, {"id": second}),
+        )
+
+        assert [result.status for _, result in results] == [Status.PASSED, Status.ERROR]
+
+    def test_the_right_test_key_does_not_hide_a_conversation_under_another(self) -> None:
+        """Only a record with `conversation_id` says that the agent writes that key. One with
+        `test` does not, and the call was dropped with both tests green and no warning."""
+        conversations = iter(("c" * 32, "d" * 32))
+        tags: list[dict[str, str]] = []
+
+        def script(message: str, test_id: str) -> Window:
+            tags.append({"test": test_id, "conv": next(conversations)})
+            late = [_tool("refund", **tags[0])] if len(tags) == 2 else []
+            return Window(turns=[_turn(**tags[-1])], tools=late)
+
+        _, _, reporter = _run(
+            [Case(trigger="a", expect=e) for e in (self.FORBIDS, SAYS_OK)],
+            FakeAgent(script),
+            correlate={"test": "{{test.id}}", "conversation_id": "{{session.id}}"},
+            session=_Sessions({"id": "c" * 32}, {"id": "d" * 32}),
+        )
+
+        summary = _summary(reporter)
+        assert [t.status for t in summary.tests] == [Status.FAILED, Status.PASSED]
+        warning, late = _warnings(reporter)
+        assert "a late record carries no conversation_id, and" in warning
+        assert "'conv' has the value 'conversation_id' was to have" in warning
+        assert "refund was recorded after the test's window closed" in late
+
+    def test_a_value_every_test_has_says_nothing(self) -> None:
+        """`{{run.id}}` and a constant are of no test, however long."""
+        agent = FakeAgent(lambda message, test_id: Window(tools=[_tool("refund", at="r" * 32)]))
+        correlate = {"tenant": "r" * 32, "tset": "{{test.id}}"}
+
+        summary = self._summary(agent, SAYS_OK, self.FORBIDS, SAYS_OK, correlate=correlate)
+
+        assert [t.status for t in summary.tests] == [Status.PASSED, Status.FAILED, Status.PASSED]
+
+    def test_the_warning_points_at_the_key(self) -> None:
+        """At the first test too, when a constant is of one execution: `retry` is not it."""
+        agent = FakeAgent(
+            lambda message, test_id: Window(tools=[_tool("lookup", retry="1", test=test_id)])
+        )
+        correlate = {"tenant": "1", "tset": "{{test.id}}"}
+
+        results, _, reporter = _run(
+            [Case(trigger="a", expect=CALLS_LOOKUP)], agent, correlate=correlate
+        )
+
+        assert results[0][1].status is Status.PASSED
+        (warning,) = _warnings(reporter)
+        assert "'test' has the value 'tset' was to have" in warning
+        assert "retry" not in warning
+
+    def test_so_does_the_one_on_a_late_call(self) -> None:
+        _, _, reporter = _run(
+            [Case(trigger="a", expect=e) for e in (self.FORBIDS, SAYS_OK)],
+            self._refund(),
+            correlate=self.TSET,
+        )
+
+        warning, late = _warnings(reporter)
+        assert "'test' has the value 'tset' was to have" in warning
+        assert "counts for the test it names" in warning
+        assert "refund was recorded after the test's window closed" in late
+
+    def test_attach_mode_points_at_the_key(self) -> None:
+        agent = FakeAgent(lambda message, test_id: Window(turns=[_turn(test=test_id, retry="1")]))
+        correlate = {"tenant": "1", "tset": "{{test.id}}"}
+
+        results, _, _ = _run(
+            [Case(trigger="a", expect=GUARDRAIL)], agent, managed=False, correlate=correlate
+        )
+
+        assert "; 'test' has the value 'tset' was to have" in results[0][1].errors[0]
+
+    @pytest.mark.parametrize(
+        "script",
+        [
+            # The middleware's turn has only `test`, and the calls the key of the spec.
+            lambda message, test_id: Window(
+                tools=[_tool("lookup", conversation_id=test_id)] if message == "order" else [],
+                turns=[_turn(test=test_id)],
+            ),
+            # The same turn, written after the window of its test.
+            lambda message, test_id: (
+                Window(tools=[_tool("lookup", conversation_id=test_id)] * (message == "order")),
+                Window(turns=[_turn(test=test_id)]),
+            ),
+            # A job of the agent's own, inside a test's window.
+            lambda message, test_id: Window(turns=[_turn(job="nightly")]),
+            # The bare decorator beside a record of the start, or the middleware's turn.
+            lambda message, test_id: Window(tools=[_tool("lookup")], turns=[_turn(phase="up")]),
+            lambda message, test_id: Window(tools=[_tool("lookup")], turns=[_turn(test=test_id)]),
+        ],
+    )
+    def test_the_right_key_is_no_error_on_a_test_that_calls_nothing(self, script: Script) -> None:
+        cases = [Case(trigger="order", expect=SAYS_OK), Case(trigger="no", expect=self.FORBIDS)]
+
+        results, _, reporter = _run(
+            cases, FakeAgent(script), correlate={"conversation_id": "{{test.id}}"}
+        )
+
+        assert [result.status for _, result in results] == [Status.PASSED, Status.PASSED]
+        assert not any("was to have" in warning for warning in _warnings(reporter))
 
 
 class TestHello:

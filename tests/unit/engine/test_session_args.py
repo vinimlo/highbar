@@ -121,7 +121,6 @@ class TestTheSpec:
             ("{argz: {a: 1}}", r"session: unknown key 'argz' — did you mean 'args'"),
             ("{}", r"session: needs 'args'"),
             ("[1]", r"session: must be a mapping"),
-            ("{args: {when: 2026-11-15}}", r"session\.args\.when: a date is not JSON"),
             ("{args: {n: .nan}}", r"session\.args\.n: nan is not JSON"),
             ("{args: {1: a}}", r"session\.args: the key 1 is not text"),
         ],
@@ -131,6 +130,13 @@ class TestTheSpec:
 
         with pytest.raises(SpecError, match=rf"suites\[0\]\.tests\[0\]\.{message}"):
             parse_spec(_spec(tmp_path, WITH_SESSION, suites))
+
+    def test_hb9_a_date_is_the_text_that_was_typed(self, tmp_path: Path) -> None:
+        suites = _suites(_test("a", "        session: {args: {when: 2026-11-15}}\n"))
+
+        (test,) = parse_spec(_spec(tmp_path, WITH_SESSION, suites)).suites[0].tests
+
+        assert test.session_args == {"when": "2026-11-15"}
 
     def test_hb9_an_arg_the_agent_uses_must_be_in_every_test(self, tmp_path: Path) -> None:
         """Found at load, not when the second test runs and its request goes out short."""
@@ -296,8 +302,8 @@ class TestLevels:
         ("body", "message"),
         [
             (
-                "defaults:\n  session: {args: {when: 2026-11-15}}\n" + _suites(_test("a")),
-                r"defaults\.session\.args\.when: a date is not JSON",
+                "defaults:\n  session: {args: {n: .nan}}\n" + _suites(_test("a")),
+                r"defaults\.session\.args\.n: nan is not JSON",
             ),
             (
                 "suites:\n  - name: S\n    session: {argz: {a: 1}}\n    tests:\n" + _test("a"),

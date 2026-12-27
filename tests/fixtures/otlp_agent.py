@@ -11,6 +11,7 @@ it names. Switches:
   --ignore-traceparent  start a new trace per request, as an uninstrumented server does
   --lost-tool-context   run the tool as a worker that starts a new root trace: its span
                         gets a fresh trace id, while the turn's keeps the request's
+  --silent-tool NAME    the tool runs and its span is left out, as one nobody instrumented
   --seen FILE           append each traceparent received to FILE
 """
 
@@ -60,6 +61,7 @@ def main() -> None:
     parser.add_argument("--no-content", action="store_true")
     parser.add_argument("--ignore-traceparent", action="store_true")
     parser.add_argument("--lost-tool-context", action="store_true")
+    parser.add_argument("--silent-tool")
     parser.add_argument("--seen")
     options = parser.parse_args()
 
@@ -117,13 +119,12 @@ def main() -> None:
                 time.time(),
             )
             turn["spanId"] = agent_id
+            spans = [turn] if tool == options.silent_tool else [tool_span, turn]
             export = {
                 "resourceSpans": [
                     {
                         "resource": {"attributes": [_attr("service.name", "support-agent")]},
-                        "scopeSpans": [
-                            {"scope": {"name": "otlp-agent"}, "spans": [tool_span, turn]}
-                        ],
+                        "scopeSpans": [{"scope": {"name": "otlp-agent"}, "spans": spans}],
                     }
                 ]
             }

@@ -65,7 +65,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.3.0
+  Highbar v0.4.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -151,7 +151,7 @@ repeats the card number back.
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.3.0
+  Highbar v0.4.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -227,6 +227,11 @@ from the `X-Highbar-Test` header in `context`.
 ```json
 {"v": 1, "type": "tool", "ts": 1792983750.215, "fn": "get_order", "args": {"order_id": "1042"}, "result": {"status": "in transit"}, "error": null, "started_at": 1792983750.214, "ended_at": 1792983750.215, "context": {"test": "9784235d06704e5da37c3230a9e99b34"}}
 ```
+
+**An agent already on OpenTelemetry** needs none of the three if its tool calls are spans in the
+GenAI or OpenInference conventions. The OpenTelemetry Collector writes those spans to a file, and
+highbar attaches to the running agent and reads the calls from there. The
+[OpenTelemetry guide](https://vinimlo.github.io/highbar/guides/opentelemetry) shows the setup.
 
 ## Test an agent that is already running
 

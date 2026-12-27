@@ -6,7 +6,7 @@ copy the context) each see their own.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
@@ -31,7 +31,7 @@ def merged(extra: Mapping[str, Any]) -> dict[str, Any]:
 
 
 @contextmanager
-def pushed(extra: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+def pushed(extra: Mapping[str, Any]) -> Generator[dict[str, Any]]:
     """Make ``merged(extra)`` the context until the block ends."""
     context = merged(extra)
     previous = _CONTEXT.get()

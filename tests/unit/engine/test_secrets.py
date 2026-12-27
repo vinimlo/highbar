@@ -5,6 +5,7 @@ A token in a header, an API key in the endpoint's query: CI output is public eno
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -17,7 +18,7 @@ import pytest
 
 from highbar.adapters.http_client import AgentResponseError
 from highbar.assertions.response import ResponseAssertion, truncate
-from highbar.domain.models import AgentConfig, Expect, ResponseExpect, Spec, Suite
+from highbar.domain.models import AgentConfig, Expect, ResponseExpect, Spec, Suite, Window
 from highbar.domain.models import Test as Case
 from highbar.engine.parser import parse_spec
 from highbar.engine.runner import TestRunner as Runner
@@ -38,6 +39,115 @@ class TestRedact:
     def test_short_values_are_left_alone(self) -> None:
         """A ${PORT} of 8000 masked would turn every 8000 in a message into ${PORT}."""
         assert redact("port 8000", {"8000": "PORT"}) == "port 8000"
+
+
+def _escaped(text: str, *, upper: bool = False) -> str:
+    """Every character of ``text`` as JSON's ``\\uXXXX``."""
+    units = text.encode("utf-16-be")
+    form = "\\u%04X" if upper else "\\u%04x"
+    return "".join(form % int.from_bytes(units[i : i + 2]) for i in range(0, len(units), 2))
+
+
+def _as_go(text: str) -> str:
+    """Go and .NET write these as escapes, and keep the letters."""
+    for char in "&<>'+":
+        text = text.replace(char, f"\\u{ord(char):04X}")
+    return text
+
+
+class TestInsideJson:
+    """D5: an agent that answers in JSON writes the value the way JSON does."""
+
+    VALUES = (
+        'pa"ss-wörd-0123',
+        r"ab\cd-1234",
+        r"ab\\cd-\"12",
+        "it's-secret-1",
+        "señal-令牌-99",
+        "key-\U0001f511-0123",
+        "sk-abc_DEF/123+=",
+        "a&b<c>d'e/f",
+        "line-1\nline\t2",
+        r"\start-and-end\\",
+        r"C:\new\u005c\table",
+        '"quoted"',
+        'nbsp\u00a0-012"',
+    )
+    ENCODERS = {  # noqa: RUF012
+        "python": json.dumps,
+        "unicode": lambda v: json.dumps(v, ensure_ascii=False),
+        "php": lambda v: json.dumps(v).replace("/", r"\/"),
+        "go": lambda v: _as_go(json.dumps(v, ensure_ascii=False)),
+        "every character": lambda v: f'"{_escaped(v)}"',
+        "upper case": lambda v: f'"{_escaped(v, upper=True)}"',
+        "json in json": lambda v: json.dumps(json.dumps(v)),
+    }
+
+    @pytest.mark.parametrize("encoder", ENCODERS)
+    @pytest.mark.parametrize("value", VALUES, ids=ascii)
+    def test_d5_the_value_is_masked_as_each_encoder_writes_it(
+        self, value: str, encoder: str
+    ) -> None:
+        reply = f'{{"id": {self.ENCODERS[encoder](value)}, "n": 1}}'
+        plain = f'{{"id": {self.ENCODERS[encoder]("X" * 9)}, "n": 1}}'.replace(
+            _escaped("X" * 9), "X" * 9
+        ).replace(_escaped("X" * 9, upper=True), "X" * 9)
+        secrets = {value: "TOKEN"}
+
+        for text, expected in ((reply, plain), (repr(reply), repr(plain))):
+            masked, expected = redact(text, secrets), expected.replace("X" * 9, "${TOKEN}")
+            if value.endswith("\\") and encoder == "json in json":
+                # The backslashes of the closing quote go with the ones the value ends in.
+                masked, expected = masked.replace("\\", ""), expected.replace("\\", "")
+            assert masked == expected
+
+    @pytest.mark.parametrize("encoder", ["python", "unicode", "php", "go", "every character"])
+    @pytest.mark.parametrize("value", ['pa"ss-wörd-0123', "key-\U0001f511-0/23", r"ab\cd-1234"])
+    def test_d5_a_value_cut_anywhere_inside_json_is_masked(self, value: str, encoder: str) -> None:
+        written = self.ENCODERS[encoder](value)[1:-1]
+        third = len(self.ENCODERS[encoder](value[:3])[1:-1])
+
+        for shown in range(third, len(written)):
+            text = truncate(f'{{"id": "{written}"}}', 8 + shown)
+
+            assert redact(text, {value: "TOKEN"}) == '{"id": "${TOKEN}…', shown
+            assert redact(repr(text), {value: "TOKEN"}) == repr('{"id": "${TOKEN}…'), shown
+
+    def test_d5_the_longest_form_a_cut_text_ends_with_is_the_one_masked(self) -> None:
+        """`abc` is the start of the value again, after the part that was escaped."""
+        assert redact('see abc\\"abc…', {'abc"abcdef': "KEY"}) == "see ${KEY}…"
+        assert redact("see abc%2Fabc…", {"abc/abcdef": "KEY"}) == "see ${KEY}…"
+
+    def test_d5_a_value_inside_a_longer_one_does_not_uncover_the_rest(self) -> None:
+        secrets = {"abcdef": "SHORT", 'abcdef"xyz': "LONG"}
+
+        assert redact(json.dumps('abcdef"xyz'), secrets) == '"${LONG}"'
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            r"C:\new\table",
+            r"\"quoted\" and \u00e9 and a cut one…",
+            '{"id": "pa\\"ss-wood"}',
+            "pa…",
+            r"pa\…",
+            r"pass\u00f6…",
+            "\\" * 5000 + "a…",
+        ],
+    )
+    def test_d5_a_text_without_the_value_is_left_as_it_is(self, text: str) -> None:
+        secrets = {'pa"ss-wörd-0123': "TOKEN", "\\" * 8 + "x": "SLASHES", r"\"quotes": "Q"}
+
+        assert redact(text, secrets) == text
+
+    @pytest.mark.timeout(10)
+    def test_d5_a_long_run_of_backslashes_takes_no_time(self) -> None:
+        text = "\\" * 200_000 + "a…"
+
+        assert redact(text, {"\\" * 8 + "x": "SLASHES", 'pa"ss-wörd': "TOKEN"}) == text
+
+    def test_d5_short_values_are_left_alone_in_json_too(self) -> None:
+        assert redact(r'{"a": "p\"q"}', {'p"q': "PORT"}) == r'{"a": "p\"q"}'
 
 
 class TestCutValues:
@@ -422,11 +532,13 @@ class TestOutput:
         client = MagicMock()
         client.send.side_effect = AgentResponseError(f"HTTP 401: echo Bearer {TOKEN}")
         reporter = MagicMock()
+        collector = MagicMock()
+        collector.collect.return_value = Window()
 
         Runner(
             adapter=MagicMock(),
             client=client,
-            collector=MagicMock(),
+            collector=collector,
             assertions=[ResponseAssertion()],
             reporter=reporter,
             settle_time=0,
@@ -480,6 +592,80 @@ suites:
         assert result.returncode == 2, result.stdout + result.stderr
         assert "s3cr3t" not in result.stdout + result.stderr
         assert "key=${HB_TEST_KEY}" in result.stdout
+
+
+@pytest.mark.timeout(40)
+def test_d5_a_secret_an_agent_says_back_in_json_is_masked_everywhere(tmp_path: Path) -> None:
+    secret = 'inv"ented-sécret/0123'
+    (tmp_path / "agent.py").write_text(
+        """\
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def answer(self, body):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self): self.answer(b"ok")
+    def do_POST(self):
+        size = int(self.headers["Content-Length"])
+        token = json.loads(self.rfile.read(size))["token"]
+        said = json.dumps({"id": token})
+        context = {"test": self.headers["X-Highbar-Test"]}
+        with open(os.environ["HIGHBAR_TRACES_URL"], "a") as traces:
+            call = {"fn": "save", "args": {"body": said}, "context": context}
+            traces.write(json.dumps({"v": 1, "type": "tool", **call}) + "\\n")
+            traces.write(json.dumps({"v": 1, "type": "turn", "context": context}) + "\\n")
+        self.answer(json.dumps({"response": said}).encode())
+
+with open(os.environ["HIGHBAR_TRACES_URL"], "a") as traces:
+    hello = {"v": 1, "type": "hello", "sdk": "test/1", "pid": os.getpid()}
+    traces.write(json.dumps(hello) + "\\n")
+HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+""",
+        encoding="utf-8",
+    )
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    (tmp_path / "spec.highbar.yaml").write_text(
+        f"""\
+agent:
+  start: "{sys.executable} agent.py {port}"
+  endpoint: "http://127.0.0.1:{port}/chat"
+  health: "http://127.0.0.1:{port}/health"
+  settle_time: 50
+  request:
+    body: {{message: "{{{{message}}}}", token: "${{HB_TEST_KEY}}"}}
+suites:
+  - name: S
+    tests:
+      - trigger: hi
+        expect:
+          response: {{contains: "order"}}
+          function_calls: [{{name: save, params: {{body: "none"}}}}]
+""",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-m", "highbar.cli.main", "run", "spec.highbar.yaml",
+         "--report", "json=report.json"],
+        cwd=tmp_path,
+        env={**os.environ, "HB_TEST_KEY": secret, "COLUMNS": "200"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )  # fmt: skip
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = (tmp_path / "report.json").read_text(encoding="utf-8")
+    for output in (result.stdout + result.stderr, report):
+        assert "ented" not in output
+        assert "${HB_TEST_KEY}" in output
 
 
 class TestRedactValue:
