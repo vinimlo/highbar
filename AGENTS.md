@@ -50,6 +50,7 @@ src/highbar/
 │   ├── run_spec.py               # one spec against its agent (CLI and api)
 │   ├── runner.py                 # executions, windows, late calls, runs
 │   ├── observation.py            # which records belong to a test
+│   ├── records.py                # llm and retrieval records: a test's own, and untagged ones
 │   ├── runs.py                   # runs and min_pass
 │   ├── usage.py, prices.json     # tokens and cost: prices, sums per level, budgets
 │   ├── streak.py                 # --max-errors: errors in a row for one cause

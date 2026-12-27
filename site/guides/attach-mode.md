@@ -242,6 +242,12 @@ An agent that exports OpenTelemetry spans is matched by trace id instead: see [O
 
 A test counts the trace records whose `context` matches `agent.correlate`. The default, <code v-pre>{test: "{{test.id}}"}</code>, matches the test id that `highbar.asgi.Middleware` and `hb.turn()` put in every record. When the test id cannot reach the code that records the calls, correlate on what can, like the conversation the session opened (as above).
 
+With more than one key, a record must have them all to be proof of what its test did. A late record, read after its test's window closed, still counts with only some of them:
+
+- it has a <code v-pre>{{test.id}}</code>, or a <code v-pre>{{session.*}}</code> value that no other test has: it counts for that test, and a warning names the key that is missing. Write that key in the records, or take it out of `agent.correlate`;
+- it has a value that several tests have, like a conversation they share: it could be of any of them, so each one that ended and that it would fail is an `error`. Read while another of them runs, in a window where no record has every key, it counts for the one that runs, with a warning;
+- one of its keys has another value, like `env: staging` where the spec asks for `env: ci`: it is not of that test.
+
 In attach mode, a test that checks tool calls needs at least one record of its own. Without it, the test is an `error` that says what was read:
 
 - nothing was written while the test ran;
