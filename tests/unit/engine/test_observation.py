@@ -60,6 +60,7 @@ def _run(
     managed: bool = True,
     correlate: dict[str, str] | None = None,
     session: Any = None,
+    watch: float = 2.0,
 ) -> tuple[list[tuple[str, object]], MagicMock, MagicMock]:
     adapter, reporter = MagicMock(), MagicMock()
     runner = Runner(
@@ -72,6 +73,7 @@ def _run(
         managed=managed,
         correlate=correlate,
         session=session,
+        watch=watch,
     )
     spec = Spec(
         agent=AgentConfig(start="agent", endpoint="http://127.0.0.1:1/chat"),
@@ -612,6 +614,310 @@ class TestAKeyNoRecordHas:
 
         assert [result.status for _, result in results] == [Status.PASSED, Status.PASSED]
         assert not any("was to have" in warning for warning in _warnings(reporter))
+
+
+class TestALateRecordWithoutOneKey:
+    """agent.correlate asks for two keys and the agent writes one. A forbidden call after the
+    reply was of another test for the one that was running, and of no test for the rest: every
+    test stayed green and nothing said so. Its one key names its test, so it counts there.
+    """
+
+    ENV = {"test": "{{test.id}}", "env": "ci"}
+    CONVERSATION = {"test": "{{test.id}}", "conversation_id": "{{session.id}}"}
+    FORBIDS = Expect(forbid=("refund",))
+    UNDER_100 = Expect(budget=Budget(max_input_tokens=100))
+    REFUNDS = Expect(function_calls=[FunctionCallExpect(name="refund")])
+
+    @staticmethod
+    def _agent(
+        late: Callable[[dict[str, Any]], Window],
+        own: Callable[[dict[str, Any]], Window] = lambda context: Window(),
+        *,
+        ids: tuple[object, ...] = (),
+        after: int = 1,
+    ) -> FakeAgent:
+        """Each message writes ``own``; message ``after`` is followed, after its reply, by the
+        ``late`` records of the first one. Both get the whole context of their message."""
+        contexts: list[dict[str, Any]] = []
+
+        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
+            context: dict[str, Any] = {"test": test_id, "env": "ci"}
+            if ids:
+                context = {"test": test_id, "conversation_id": ids[len(contexts)]}
+            contexts.append(context)
+            now = own(context)
+            return (now, late(contexts[0])) if len(contexts) == after else now
+
+        return FakeAgent(script)
+
+    def _run(
+        self, agent: FakeAgent, *expects: Expect, ids: tuple[object, ...] = (), **options: Any
+    ) -> tuple[RunSummary, list[str]]:
+        if ids:
+            options["session"] = _Sessions(*({"id": value} for value in ids))
+        options.setdefault("correlate", self.CONVERSATION if ids else self.ENV)
+        cases = [Case(name=f"test {n}", trigger="a", expect=e) for n, e in enumerate(expects, 1)]
+        _, _, reporter = _run(cases, agent, watch=0, **options)
+        return _summary(reporter), _warnings(reporter)
+
+    @staticmethod
+    def _refund(*keys: str) -> Callable[[dict[str, Any]], Window]:
+        return lambda context: Window(tools=[_tool("refund", **{k: context[k] for k in keys})])
+
+    @pytest.mark.parametrize("others", [0, 1, 2])
+    def test_a_late_call_counts_for_the_test_its_one_key_names(self, others: int) -> None:
+        summary, _ = self._run(self._agent(self._refund("test")), self.FORBIDS, *[SAYS_OK] * others)
+
+        first, *rest = summary.tests
+        assert first.status is Status.FAILED
+        assert "refund was recorded after the test's window closed" in first.errors[-1]
+        assert [test.status for test in rest] == [Status.PASSED] * others
+
+    @pytest.mark.parametrize("own", [False, True])
+    def test_the_next_test_does_not_pass_on_it(self, own: bool) -> None:
+        turn = (lambda c: Window(turns=[_turn(test=c["test"])])) if own else lambda c: Window()
+
+        summary, _ = self._run(self._agent(self._refund("test"), turn), self.FORBIDS, self.REFUNDS)
+
+        assert [test.status for test in summary.tests] == [Status.FAILED, Status.ERROR]
+        assert summary.tests[1].errors[0].startswith("not observed")
+
+    @pytest.mark.parametrize("key", ["test", "conversation_id"])
+    @pytest.mark.parametrize("ids", [(7, 8), ("c" * 32, "d" * 32)])
+    def test_either_key_names_it_whatever_the_length_of_its_value(
+        self, key: str, ids: tuple[object, ...]
+    ) -> None:
+        """Under the right key, a conversation `7` is the conversation 7."""
+        agent = self._agent(self._refund(key), ids=ids)
+
+        summary, _ = self._run(agent, self.FORBIDS, SAYS_OK, ids=ids)
+
+        assert [test.status for test in summary.tests] == [Status.FAILED, Status.PASSED]
+
+    @pytest.mark.parametrize(
+        ("late", "own", "expects"),
+        [
+            pytest.param(
+                lambda c: Window(tools=[_tool("refund", **c)]),
+                lambda c: Window(turns=[_turn(**c)]),
+                [FORBIDS, FORBIDS],
+                id="a forbidden call",
+            ),
+            pytest.param(
+                lambda c: Window(turns=[_spent(80, **c)]),
+                lambda c: Window(turns=[_spent(50, **c)]),
+                [UNDER_100, UNDER_100],
+                id="usage over the first test's budget",
+            ),
+            pytest.param(
+                lambda c: Window(llms=[LlmCall(ts=1.0, context=c, model="m")]),
+                lambda c: Window(llms=[LlmCall(ts=1.0, context=c, model="m")]),
+                [Expect(llm=LlmExpect(max_calls=1))] * 2,
+                id="a model call too many",
+            ),
+            pytest.param(
+                lambda c: Window(retrievals=[Retrieval(ts=1.0, context=c, tokens=20)]),
+                lambda c: Window(retrievals=[Retrieval(ts=1.0, context=c, tokens=5)]),
+                [Expect(retrieval=RetrievalExpect(max_tokens=10))] * 2,
+                id="a retrieval too many",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("tests", [1, 2])
+    def test_the_run_ends_as_with_both_keys(
+        self,
+        late: Callable[[dict[str, Any]], Window],
+        own: Callable[[dict[str, Any]], Window],
+        expects: list[Expect],
+        tests: int,
+    ) -> None:
+        lacking, whole = (
+            self._run(self._agent(records, own), *expects[:tests])[0]
+            for records in (lambda c: late({"test": c["test"]}), late)
+        )
+
+        assert lacking.tests[0].status is Status.FAILED
+        assert [t.status for t in lacking.tests] == [t.status for t in whole.tests]
+        assert [t.usages for t in lacking.tests] == [t.usages for t in whole.tests]
+        assert lacking.untagged_cost == whole.untagged_cost
+
+    @pytest.mark.parametrize("env", ["staging", "CI"])
+    def test_a_key_that_disagrees_still_says_no(self, env: str) -> None:
+        """Another environment writes to the same file, with a test id it was given."""
+        agent = self._agent(lambda c: Window(tools=[_tool("refund", test=c["test"], env=env)]))
+
+        summary, warnings = self._run(agent, self.FORBIDS, SAYS_OK)
+
+        assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
+        assert warnings == []
+
+    @pytest.mark.parametrize("tests", [1, 2])
+    def test_a_value_every_test_has_names_none(self, tests: int) -> None:
+        """`env: ci` says as little as no context: the test before is a suspect, not guilty."""
+        agent = self._agent(self._refund("env"), lambda c: Window(turns=[_turn(**c)]))
+
+        summary, warnings = self._run(agent, *[self.FORBIDS, SAYS_OK][:tests])
+
+        assert summary.tests[0].status is Status.ERROR
+        assert "with no test in its context" in summary.tests[0].errors[-1]
+        assert not any("counts for" in warning for warning in warnings)
+
+    @pytest.mark.parametrize(
+        ("keys", "status"),
+        [
+            pytest.param(("env", "conversation_id"), Status.FAILED, id="beside a session's"),
+            pytest.param(("env",), Status.ERROR, id="alone, and equal to a session's"),
+        ],
+    )
+    def test_a_constant_is_not_what_names_a_test(
+        self, keys: tuple[str, ...], status: Status
+    ) -> None:
+        """The spec has it first, and it reads like the first test's conversation, 7."""
+        ids = iter((7, 8))
+        first: dict[str, Any] = {}
+
+        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
+            context = {"env": "7", "test": test_id, "conversation_id": next(ids)}
+            now = Window(turns=[_turn(**context)])
+            if first:
+                return now
+            first.update(context)
+            return now, Window(tools=[_tool("refund", **{key: context[key] for key in keys})])
+
+        summary, _ = self._run(
+            FakeAgent(script),
+            self.FORBIDS,
+            SAYS_OK,
+            ids=(7, 8),
+            correlate={"env": "7", **self.CONVERSATION},
+        )
+
+        assert [test.status for test in summary.tests] == [status, Status.PASSED]
+
+    @pytest.mark.parametrize(
+        ("late", "own", "expect"),
+        [
+            pytest.param(
+                lambda c: Window(tools=[_tool("refund", **c)]),
+                lambda c: Window(turns=[_turn(**c)]),
+                FORBIDS,
+                id="a forbidden call",
+            ),
+            pytest.param(
+                lambda c: Window(turns=[_spent(80, **c)]),
+                lambda c: Window(turns=[_spent(50, **c)]),
+                UNDER_100,
+                id="usage",
+            ),
+            pytest.param(
+                lambda c: Window(llms=[LlmCall(ts=1.0, context=c, model="m")]),
+                lambda c: Window(llms=[LlmCall(ts=1.0, context=c, model="m")]),
+                Expect(llm=LlmExpect(max_calls=1)),
+                id="a model call",
+            ),
+            pytest.param(
+                lambda c: Window(retrievals=[Retrieval(ts=1.0, context=c, tokens=20)]),
+                lambda c: Window(retrievals=[Retrieval(ts=1.0, context=c, tokens=5)]),
+                Expect(retrieval=RetrievalExpect(max_tokens=10)),
+                id="a retrieval",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("ids", "ends"),
+        [
+            pytest.param((7, 7, 8), "error error passed", id="read in another conversation"),
+            pytest.param((7, 7, 7), "error error passed", id="read in the same one"),
+            pytest.param((7, 7), "error error", id="read after the last test"),
+            pytest.param((7, 8, 7), "error passed passed", id="another conversation between"),
+        ],
+    )
+    def test_a_value_tests_share_leaves_each_one_it_would_fail_unverified(
+        self,
+        late: Callable[[dict[str, Any]], Window],
+        own: Callable[[dict[str, Any]], Window],
+        expect: Expect,
+        ids: tuple[object, ...],
+        ends: str,
+    ) -> None:
+        """After the second reply comes a record with the first one's conversation alone: it
+        could be of any test that had it, and of no other."""
+        agent = self._agent(
+            lambda c: late({"conversation_id": c["conversation_id"]}), own, ids=ids, after=2
+        )
+
+        summary, _ = self._run(agent, *[expect, expect, SAYS_OK][: len(ids)], ids=ids)
+
+        assert " ".join(test.status.value for test in summary.tests) == ends
+
+    def test_what_an_unverified_test_says_names_the_key_the_call_lacks(self) -> None:
+        agent = self._agent(self._refund("conversation_id"), ids=(7, 7), after=2)
+
+        summary, warnings = self._run(agent, self.FORBIDS, SAYS_OK, ids=(7, 7))
+
+        (error,) = summary.tests[0].errors
+        assert "refund arrived after this test's window with no test in its context" in error
+        assert not any("counts for" in warning for warning in warnings)
+
+    @pytest.mark.parametrize("late", [True, False])
+    def test_the_running_tests_own_records_are_no_suspects_of_the_one_before(
+        self, late: bool
+    ) -> None:
+        """They lack a key as well, and `test` says that they are not of the test before,
+        which forbids the call and has no room for the usage."""
+        ids: list[str] = []
+
+        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
+            ids.append(test_id)
+            if len(ids) == 1:
+                own = Window(turns=[_spent(50, test=test_id)])
+                return (own, Window(turns=[_turn(test=test_id)])) if late else own
+            return Window(tools=[_tool("refund", test=test_id)], turns=[_spent(80, test=test_id)])
+
+        first = Expect(forbid=("refund",), budget=Budget(max_input_tokens=100))
+        summary, _ = self._run(FakeAgent(script), first, SAYS_OK)
+
+        assert [test.status for test in summary.tests] == [Status.PASSED, Status.PASSED]
+
+    def test_the_warning_says_the_key_the_test_and_both_ways_out_once(self) -> None:
+        def late(context: dict[str, Any]) -> Window:
+            return Window(tools=[_tool("refund", test=context["test"])] * 2)
+
+        _, warnings = self._run(self._agent(late), self.FORBIDS, SAYS_OK)
+
+        warning, failed = warnings
+        assert "\n" not in warning
+        assert "a late record has no env in its context" in warning
+        assert "its test names 'test 1', so it counts for that test" in warning
+        assert "write env in the context of the records" in warning
+        assert "take env out of agent.correlate" in warning
+        assert "refund was recorded after the test's window closed" in failed
+
+    def test_a_late_turn_that_says_nothing_else_warns_of_nothing(self) -> None:
+        agent = self._agent(lambda c: Window(turns=[_turn(test=c["test"])]))
+
+        assert self._run(agent, SAYS_OK, SAYS_OK)[1] == []
+
+    def test_in_its_window_the_warning_names_only_the_key_that_is_missing(self) -> None:
+        agent = self._agent(lambda c: Window(), self._refund("test"))
+
+        summary, (warning,) = self._run(agent, self.FORBIDS)
+
+        assert summary.tests[0].errors == ("forbidden tool 'refund' was called",)
+        assert "some tool calls carry no env in their context, so" in warning
+        assert "none of agent.correlate's keys" not in warning
+        assert "hb.turn(env=...)" in warning
+        assert "take env out of agent.correlate" in warning
+
+    def test_beside_a_call_with_no_key_the_warning_names_them_all(self) -> None:
+        agent = self._agent(
+            lambda c: Window(),
+            lambda c: Window(tools=[_tool("lookup"), _tool("lookup", test=c["test"])]),
+        )
+
+        _, (warning,) = self._run(agent, SAYS_OK)
+
+        assert "none of agent.correlate's keys (test, env)" in warning
 
 
 class TestHello:

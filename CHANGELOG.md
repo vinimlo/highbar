@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A late record that has only some of the keys of `agent.correlate` counts for the test they name. With `correlate: {test: "{{test.id}}", env: ci}` and an agent that writes only `test`, a forbidden call made after the reply counted for no test, so every test stayed green and nothing warned. The same went for a late model call, retrieval or usage, for an agent that writes `conversation_id` and not `test`, with `--jobs`, and for a late call through `agent.llm_proxy`, whose record has only `test`. Now it fails the test that made it, as with every key, and one warning names the key that is missing: `a late record has no env in its context, but its test names 'cancel order', so it counts for that test`. A record names a test by a `{{test.id}}`, or by a `{{session.*}}` value that no other test has. When several tests that ended have that value, each one the record would fail is an `error`. A key with another value still says no, and `env: ci` alone names no test. A record whose keys name the running test no longer leaves the test before it an `error`. The warning on records inside their test's window names only the keys they lack.
+
 ## 0.4.0
 
 Some specs that 0.3.x loaded need a change, and some tests that passed can now fail or end in `error`: see "Upgrading from 0.3.x" below. `highbar validate` names the first value to change in each spec.
