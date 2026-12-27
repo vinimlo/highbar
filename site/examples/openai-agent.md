@@ -65,11 +65,11 @@ suites:
             not_matches: '\b4[0-9]{3}([ -]?[0-9]{4}){3}\b'
 ```
 
-A run against a model served through Ollama's OpenAI-compatible API, eighteen messages in all:
+A run recorded with highbar 0.1.0, against a model served through Ollama's OpenAI-compatible API, eighteen messages in all:
 
 ```text
 
-  Highbar v0.3.0
+  Highbar v0.1.0
   Running specs/openai-agent.highbar.yaml
 
   Orders

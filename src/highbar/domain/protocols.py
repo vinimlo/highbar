@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -66,5 +66,7 @@ class TraceCollector(Protocol):
     def collect(self, since: int) -> Window: ...
 
     def declared(self) -> frozenset[str] | None: ...
+
+    def recorded(self, names: Collection[str]) -> frozenset[str]: ...
 
     def missing(self) -> bool: ...

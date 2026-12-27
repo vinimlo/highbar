@@ -32,7 +32,7 @@ from highbar.engine.secrets import redact
 from highbar.engine.session import SessionHooks
 from highbar.engine.streak import ErrorStreak
 from highbar.engine.usage import add_up
-from highbar.reporters.terminal import TerminalReporter, unfinished_line
+from highbar.reporters.terminal import TerminalReporter, unfinished_line, untagged_line
 from highbar.variations.generator import VariationGenerator
 
 # Called once per spec, however it ended: the result so far, and whether it ran to the end.
@@ -122,7 +122,7 @@ def run_spec(
     ``reporter`` takes the place of the terminal output of each test. ``on_end`` gets
     the result on every way out, including a run that stopped halfway. ``max_cost`` is the
     ceiling of a whole run, of which earlier specs already ``spent`` that much per
-    currency, ``spent_untagged`` of it with no test context: over it, the spec stops at
+    currency, ``spent_untagged`` of it for no test: over it, the spec stops at
     the end of a test, and ``stopped`` says so. ``max_errors`` executions in a row that
     failed for one cause of the infrastructure stop it after the last of them, counted in
     ``streak``, which earlier specs of the run may have started (None or 0: no stop).
@@ -304,15 +304,20 @@ def _run(runner: TestRunner, spec: Spec, on_end: OnEnd | None, console: Console)
         raise type(e)(redact(str(e), spec.agent.secrets)) from None
     finally:
         # A run that stopped halfway still has the results of the tests that finished,
-        # and what the tests it stopped in the middle of spent (I19).
+        # what the tests it stopped in the middle of spent (I19), and what the agent spent
+        # for no test (I58).
         snapshot = runner.snapshot()
         if on_end is not None:
             on_end(snapshot, complete)
-        line = unfinished_line(add_up(snapshot.unfinished))
-        if line is not None:
-            # rich exits on a closed stdout: the report above is already written.
-            with suppress(SystemExit):
-                console.print(f"  [yellow]![/yellow] {escape(line)}", soft_wrap=True)
+        lines = (
+            unfinished_line(add_up(snapshot.unfinished)),
+            untagged_line(add_up(snapshot.untagged)),
+        )
+        for line in lines:
+            if line is not None:
+                # rich exits on a closed stdout: the report above is already written.
+                with suppress(SystemExit):
+                    console.print(f"  [yellow]![/yellow] {escape(line)}", soft_wrap=True)
 
 
 def agent_log_path(spec_path: str) -> Path:

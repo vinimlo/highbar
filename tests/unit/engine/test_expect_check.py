@@ -254,6 +254,32 @@ class TestRun:
         assert test.status is Status.ERROR
         assert "expect.check raised ValueError: no database" in test.errors
 
+    def test_the_late_call_of_another_test_is_not_read_as_this_ones(self) -> None:
+        """agent.correlate names `tset`, and the agent writes `test`: the id still says that
+        the records in the second window are of the first test."""
+        sent: list[str] = []
+
+        def script(message: str, test_id: str) -> Window | tuple[Window, Window]:
+            sent.append(test_id)
+            own = _calls("lookup")(message, test_id)
+            return (own, _calls("end_session")(message, test_id)) if len(sent) == 1 else own
+
+        class Reads(_Checks):
+            def check(self, target: str, ctx: CheckContext) -> list[str]:
+                return [f"{[tool.fn for tool in ctx.tools]}, {len(ctx.turns)} turn"]
+
+        both = Expect(forbid=("refund",), check=CHECK)
+
+        summary = _run(
+            [Case(trigger="hi", expect=SAYS_OK), Case(trigger="end", expect=both)],
+            Replying(["ok", "ok"], script),
+            session=Reads([]),
+            correlate={"tset": "{{test.id}}"},
+        )
+
+        assert [test.status for test in summary.tests] == [Status.PASSED, Status.FAILED]
+        assert summary.tests[1].errors == ("['lookup'], 1 turn",)
+
     def test_hb12_a_failure_of_highbars_own_checks_stays_a_failure(self) -> None:
         """A failure is a failure, whatever else could not be checked (combine())."""
         summary = _run(

@@ -85,6 +85,8 @@ These are errors, never a reply checked as empty text:
 - no reply within `timeout` milliseconds (60000 by default; a reply that trickles in counts as a whole);
 - a body over 10 MB.
 
+A reply value that is `""`, or only spaces, is checked as the text it is, except by a test that only says what the reply must not have. That test is an `error` too, since there was [no text to check](/guides/guardrails#a-reply-that-says-nothing).
+
 ## Before and after the run
 
 To compare variants on the same bot, something has to change before the run and be put back after it: a feature flag, a fixture, a model setting. `agent.run` holds a `setup` that runs once, before the agent starts, and a `teardown` that runs once, after the agent stops:
@@ -244,4 +246,6 @@ In attach mode, a test that checks tool calls needs at least one record of its o
 
 - nothing was written while the test ran;
 - the records read carry no context, so they cannot be told from other traffic;
-- the records carry context, but not the keys of `agent.correlate`.
+- the records carry context, but not the keys of `agent.correlate`. If one has the value the spec looks for under another key, the message names it.
+
+With `agent.start`, highbar reads a trace file of its own, and records without the keys count for the test whose window they fall in, with a warning. A late one that has a test's id under another key counts for that test.

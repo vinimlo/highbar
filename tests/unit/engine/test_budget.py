@@ -848,7 +848,10 @@ class TestUntaggedUsage:
 
         assert [message for message, _ in agent.sent] == ["a"]
         assert summary.stopped is not None
-        assert "9.1 USD (9.0 USD of it with no test context, in no total)" in summary.stopped
+        assert (
+            "9.1 USD (9.0 USD of it in records that count for no test, in no total)"
+            in summary.stopped
+        )
         assert summary.totals is not None
         assert summary.totals.cost == {"USD": 0.1}
         assert summary.totals.complete is False
@@ -873,10 +876,50 @@ class TestUntaggedUsage:
 
         assert [message for message, _ in agent.sent] == ["a"]
         assert summary.stopped is not None
-        assert "9.1 USD (9.0 USD of it with no test context, in no total)" in summary.stopped
+        assert (
+            "9.1 USD (9.0 USD of it in records that count for no test, in no total)"
+            in summary.stopped
+        )
         assert summary.totals is not None
         assert summary.totals.cost == {"USD": 0.1}
         assert summary.untagged_cost == {"USD": 9.0}
+
+    @pytest.mark.parametrize("context", [{}, {"test": "someone-else"}])
+    def test_i58_the_summary_keeps_its_tokens_and_cost(self, context: dict[str, str]) -> None:
+        """The cost alone was kept, and only for the ceiling."""
+
+        def script(message: str, test_id: str) -> Window:
+            return Window(
+                turns=[
+                    TurnRecord(ts=1.0, context={"test": test_id}, usage=_usd(0.1)),
+                    TurnRecord(ts=1.0, context=context, usage=_usd(9.0)),
+                ]
+            )
+
+        tests = [Case(trigger="a", expect=SAYS_OK), Case(trigger="b", expect=SAYS_OK)]
+
+        summary = _run(tests, FakeAgent(script))
+
+        assert summary.untagged == (_usd(9.0), _usd(9.0))
+        assert summary.untagged_cost == {"USD": 18.0}
+        assert summary.totals is not None
+        assert summary.totals.cost == {"USD": 0.2}
+
+    def test_i58_an_attached_agents_is_not_this_runs(self) -> None:
+        agent = _spending((_usd(0.1),), stray=_usd(9.0))
+
+        assert _run([PLAIN], agent, managed=False).untagged == ()
+
+    def test_i58_nothing_from_a_var_reaches_it(self) -> None:
+        stray = Usage(model=TOKEN, provider=TOKEN, cost=1.0, currency=TOKEN)
+        agent = _spending((_usd(0.1),), stray=stray)
+
+        summary = _run([PLAIN], agent, secrets={TOKEN: "AGENT_TOKEN"})
+
+        assert TOKEN not in repr(summary)
+        masked = "${AGENT_TOKEN}"
+        (usage,) = summary.untagged
+        assert (usage.model, usage.provider, usage.currency) == (masked, masked, masked)
 
     def test_q6_that_usage_stays_out_for_an_attached_agent(self) -> None:
         def script(message: str, test_id: str) -> Window:

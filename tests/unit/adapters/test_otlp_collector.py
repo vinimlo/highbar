@@ -262,3 +262,33 @@ def test_f2_a_span_without_timestamps_keeps_its_time_unknown(tmp_path: Path) -> 
     assert (first.started_at, first.ended_at) == (None, None)
     assert first.duration_ms is None
     assert (second.started_at, second.ended_at) == (2.0, None)
+
+
+def test_hb54_recorded_names_the_tools_with_a_span_anywhere_in_the_file(tmp_path: Path) -> None:
+    collector = _otlp(
+        tmp_path / "otel.jsonl",
+        "refund, and not JSON\n",
+        line(tool_span(TRACE, "refund"), openinference_tool(OTHER, "search", {})),
+        line(span(TRACE, "chat", {"gen_ai.tool.definitions": "cancel_order"})),
+    )
+
+    # A name in the text of another span is no call.
+    assert collector.recorded(["refund", "search", "cancel_order"]) == {"refund", "search"}
+
+
+def test_hb54_recorded_finds_a_name_the_exporter_wrote_escaped(tmp_path: Path) -> None:
+    written = line(tool_span(TRACE, "devolução"))
+    assert "\\u00e7" in written
+
+    assert _otlp(tmp_path / "otel.jsonl", written).recorded(["devolução"]) == {"devolução"}
+
+
+def test_hb54_recorded_reads_every_file_of_a_glob_and_no_file_has_no_name(tmp_path: Path) -> None:
+    for number, name in enumerate(["refund", "search"]):
+        _otlp(tmp_path / f"otel-{number}.jsonl", line(tool_span(TRACE, name)))
+
+    reader = trace_collector(tmp_path / "otel-*.jsonl", trace_format="otlp")
+
+    assert reader.recorded(["refund", "search", "x"]) == {"refund", "search"}
+    gone = FileTraceCollector(tmp_path / "gone.jsonl", trace_format="otlp")
+    assert gone.recorded(["refund"]) == frozenset()
