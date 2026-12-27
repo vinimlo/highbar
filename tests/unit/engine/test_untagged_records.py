@@ -7,9 +7,12 @@ and a test whose result it would change is an error.
 
 from __future__ import annotations
 
+import json
 import random
+import re
 import threading
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -35,6 +38,7 @@ from highbar.domain.models import (
 )
 from highbar.domain.models import Test as Case
 from highbar.engine import records
+from highbar.sdk import Highbar
 from tests.unit.engine.fakes import FakeAgent, Script
 from tests.unit.engine.test_jobs import TIMEOUT, _Agent, _runner, _seen, _spec
 from tests.unit.engine.test_observation import _run, _summary, _warnings
@@ -240,6 +244,14 @@ class TestOnlyUntaggedRecords:
         assert test.status is Status.ERROR
         assert test.errors[0].startswith("not observed: ")
         assert "1 `llm` record read while it ran has no test in its context" in test.errors[0]
+        assert test.errors[0].endswith("so nothing says which test it is of")
+
+    def test_two_next_to_the_records_of_another_test_are_said_as_two(self) -> None:
+        summary, _ = _ran(lambda *_: _window(_llm(), _llm(), turn="another"), ONE_CALL)
+
+        (test,) = summary.tests
+        assert "2 `llm` records read while it ran have no test in their context" in test.errors[0]
+        assert test.errors[0].endswith("so nothing says which test they are of")
 
     def test_of_an_attached_agent(self) -> None:
         """It said that nothing was written while the test ran."""
@@ -352,6 +364,137 @@ class TestLate:
 
         assert [t.status for t in summary.tests] == [Status.PASSED]
         assert len([w for w in warnings if WARNING in w]) == 1
+
+
+FORBIDS = Expect(forbid=("refund",))
+
+
+def _refund(**context: Any) -> Trace:
+    return Trace(fn="refund", args={}, result=None, started_at=1.0, ended_at=1.1, context=context)
+
+
+class TestTheHint:
+    """What a message says to write is run as it says it, with the real SDK."""
+
+    WRITERS = pytest.mark.parametrize(
+        ("writer", "expect", "stray"),
+        [
+            pytest.param("llm", ONE_CALL, _llm, id="llm"),
+            pytest.param("retrieval", FEW_TOKENS, lambda: _docs(tokens=500), id="retrieval"),
+            pytest.param("record", FORBIDS, _refund, id="tool"),
+        ],
+    )
+
+    @staticmethod
+    def _error(expect: Expect, stray: Any, correlate: dict[str, str], *, own: bool = True) -> str:
+        """Of a test with a turn of its own, and a record of its own kind if ``own``."""
+
+        def script(_: str, test: str) -> Window:
+            mine = {key: value.replace("{{test.id}}", test) for key, value in correlate.items()}
+            window = _window(*([_llm(**mine), _docs(**mine)] if own else []))
+            stray_one = stray()
+            return replace(
+                window,
+                turns=[TurnRecord(ts=1.0, context=mine)],
+                tools=[stray_one] if isinstance(stray_one, Trace) else [],
+                llms=[*window.llms, *([stray_one] if isinstance(stray_one, LlmCall) else [])],
+                retrievals=[
+                    *window.retrievals,
+                    *([stray_one] if isinstance(stray_one, Retrieval) else []),
+                ],
+            )
+
+        summary, _ = _ran(script, expect, correlate=correlate)
+        (test,) = summary.tests
+        assert test.status is Status.ERROR, test.errors
+        return test.errors[0]
+
+    @staticmethod
+    def _written(call: str, traces: Path) -> dict[str, Any]:
+        eval(call.replace("...", "'x'"), {"hb": Highbar(traces=str(traces))})
+        lines = [json.loads(line) for line in traces.read_text("utf-8").splitlines()]
+        (record,) = [r for r in lines if r["type"] in ("llm", "retrieval", "tool")]
+        return record["context"]
+
+    @WRITERS
+    @pytest.mark.parametrize("own", [True, False])
+    @pytest.mark.parametrize(
+        "correlate",
+        [
+            {"conversation-id": "{{test.id}}"},
+            {"test": "{{test.id}}", "conversation-id": "c1"},
+            {"class": "{{test.id}}", 'the "quoted" id': "c1"},
+        ],
+    )
+    def test_a_key_that_is_no_argument_name_is_given_in_python_that_runs(
+        self,
+        tmp_path: Path,
+        writer: str,
+        expect: Expect,
+        stray: Any,
+        own: bool,
+        correlate: dict[str, str],
+    ) -> None:
+        error = self._error(expect, stray, correlate, own=own)
+
+        hint = re.search(
+            rf"hb\.{writer}\(\) can also be given it, as (hb\.{writer}\(.*\}}\))", error
+        )
+        assert hint, error
+        assert self._written(hint[1], tmp_path / "t.jsonl") == dict.fromkeys(correlate, "x")
+
+    @WRITERS
+    @pytest.mark.parametrize("key", ["test", "conversation_id", "message"])
+    def test_a_key_that_is_an_argument_name_needs_no_more_words(
+        self, tmp_path: Path, writer: str, expect: Expect, stray: Any, key: str
+    ) -> None:
+        """`message` too: only `hb.turn` keeps that one for itself."""
+        error = self._error(expect, stray, {key: "{{test.id}}"})
+
+        assert error.endswith(f"to keep the tag; hb.{writer}() can also be given it")
+        fn = "..., " if writer == "record" else ""
+        assert self._written(f"hb.{writer}({fn}{key}=...)", tmp_path / "t.jsonl") == {key: "x"}
+
+    @pytest.mark.parametrize(
+        ("writer", "expect", "stray", "key"),
+        [
+            ("llm", ONE_CALL, _llm, "model"),
+            ("retrieval", FEW_TOKENS, lambda: _docs(tokens=500), "query"),
+            ("record", FORBIDS, _refund, "args"),
+            ("llm", ONE_CALL, _llm, "self"),
+        ],
+    )
+    def test_a_key_the_writer_keeps_for_itself_is_not_offered(
+        self, writer: str, expect: Expect, stray: Any, key: str
+    ) -> None:
+        """`hb.llm(model=...)` writes the model of the call, and the record stays untagged."""
+        error = self._error(expect, stray, {"test": "{{test.id}}", key: "x"})
+
+        assert f"hb.{writer}(" not in error
+        said = f"hb.{writer} takes {key} as its own argument, not as context"
+        assert f"{said}, so it cannot be given the tag" in error
+
+    @pytest.mark.parametrize(
+        ("key", "said"),
+        [
+            ("conversation-id", 'hb.turn(**{"conversation-id": ...}) around the handling'),
+            ("message", "hb.turn takes message as its own argument, not as context, so correlate"),
+        ],
+    )
+    def test_the_warning_of_a_record_that_lacks_one_key_hints_the_same_way(
+        self, key: str, said: str
+    ) -> None:
+        correlate = {"test": "{{test.id}}", key: "x"}
+        _, warnings = _ran(
+            lambda _, test: _window(_llm(**{"test": test, key: "x"}), _llm(test=test)),
+            ONE_CALL,
+            correlate=correlate,
+        )
+
+        (warning,) = [w for w in warnings if WARNING in w]
+        assert f"carry no {key} in their context" in warning
+        assert said in warning
+        assert f"or take {key} out of agent.correlate" in warning
 
 
 class TestTheWarning:

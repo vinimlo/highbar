@@ -205,12 +205,16 @@ OTLP_LOST_TRACE = (
 )
 # How a record keeps its tag across a thread, for the highbar SDK (the templates' {thread}).
 SDK_THREAD = "a thread the agent starts itself needs contextvars.copy_context() to keep the tag"
-# hb.turn's own arguments: a context key of the same name never reaches the record.
-_TURN_ARGUMENTS = frozenset(
-    name
-    for name, parameter in inspect.signature(Highbar.turn).parameters.items()
-    if parameter.kind is not parameter.VAR_KEYWORD
-)
+# The arguments of each writer of the SDK that takes context: a context key with the name of
+# one never reaches the record.
+_OWN_ARGUMENTS = {
+    writer.__name__: frozenset(
+        name
+        for name, parameter in inspect.signature(writer).parameters.items()
+        if parameter.kind is not parameter.VAR_KEYWORD
+    )
+    for writer in (Highbar.turn, Highbar.record, Highbar.llm, Highbar.retrieval)
+}
 # An OTLP file declares no tools: the spec lists them, or absence proves nothing (#98).
 OTLP_NO_TOOLS_ERROR = (
     "cannot verify {what}: an OTLP trace file declares no tools, so a tool whose calls "
@@ -480,17 +484,28 @@ def _thread_hint(otlp: bool = False) -> str:
     return OTLP_THREAD if otlp else SDK_THREAD
 
 
-def _turn_call(keys: list[str]) -> str:
-    """``hb.turn(...)`` with ``keys`` as context, in Python that runs.
+def _is_argument_name(key: str) -> bool:
+    return key.isidentifier() and not keyword.iskeyword(key)
+
+
+def _writer_call(writer: str, keys: list[str]) -> str:
+    """``hb.turn(...)``, or another ``writer``, with ``keys`` as context, in Python that runs.
 
     A key that is no argument name, like ``conversation-id``, goes in ``**{...}``.
     """
-    named = [key for key in keys if key.isidentifier() and not keyword.iskeyword(key)]
-    fields = [f"{key}=..." for key in named]
-    if others := [key for key in keys if key not in named]:
+    fields = ["..."] if writer == "record" else []  # the name of the tool
+    fields += [f"{key}=..." for key in keys if _is_argument_name(key)]
+    if others := [key for key in keys if not _is_argument_name(key)]:
         items = ", ".join(f"{json.dumps(key, ensure_ascii=False)}: ..." for key in others)
         fields.append(f"**{{{items}}}")
-    return f"hb.turn({', '.join(fields)})"
+    return f"hb.{writer}({', '.join(fields)})"
+
+
+def _takes_as_its_own(writer: str, keys: list[str]) -> str | None:
+    """Why ``writer`` cannot write ``keys`` as context, or None when it can."""
+    if taken := [key for key in keys if key in _OWN_ARGUMENTS[writer]]:
+        return f"hb.{writer} takes {' and '.join(taken)} as its own argument, not as context, so "
+    return None
 
 
 def _tag_hint(correlate: Mapping[Any, Any], otlp: bool = False) -> str:
@@ -504,14 +519,13 @@ def _tag_hint(correlate: Mapping[Any, Any], otlp: bool = False) -> str:
         )
     keys = [str(key) for key in correlate]
     lead = f"give their context {', '.join(keys)} (agent.correlate): "
-    if taken := [key for key in keys if key in _TURN_ARGUMENTS]:
+    if taken := _takes_as_its_own("turn", keys):
         return (
-            f"{lead}hb.turn takes {' and '.join(taken)} as its own argument, not as context, so "
-            "correlate by another key, or write a `context` field from another writer"
+            f"{lead}{taken}correlate by another key, or write a `context` field from another writer"
         )
     return (
-        f"{lead}{_turn_call(keys)} around the handling of each message, or a `context` field "
-        "from another writer"
+        f"{lead}{_writer_call('turn', keys)} around the handling of each message, or a `context` "
+        "field from another writer"
     )
 
 
@@ -2244,42 +2258,53 @@ class TestRunner:
         correlate: Mapping[Any, Any],
         *,
         fails: bool,
-        writer: str = "hb.record()",
+        writer: str = "record",
         why: Sequence[str] = (),
     ) -> str:
         """``records`` lack the context, and this test's result depends on whose they are:
         with them it ``fails``, or passes."""
         its, it = ("its", "it") if isinstance(records[0], Trace) or len(records) == 1 else _MANY
+        lacking = _lacking(correlate, records)
         whose = (
             f"{its} span carries {OTLP_UNTAGGED}"
             if self._otlp
-            else f"no {_keys(_lacking(correlate, records))} in {its} context"
+            else f"no {_keys(lacking)} in {its} context"
         )
         because = f" ({'; '.join(why)})" if why else ""
         return (
             f"cannot tell which test made {what}: {whose}, and this test "
             f"{'fails' if fails else 'passes'} with {it} and "
-            f"{'passes' if fails else 'fails'} without {it}{because}. {self._keeps_the_tag(writer)}"
+            f"{'passes' if fails else 'fails'} without {it}{because}. "
+            f"{self._keeps_the_tag(writer, lacking)}"
         )
 
-    def _keeps_the_tag(self, writer: str) -> str:
+    def _keeps_the_tag(self, writer: str, lacking: Mapping[Any, Any]) -> str:
+        """How a record made off the request, by ``hb.<writer>()``, gets the keys it lacks."""
         if self._otlp:
             return OTLP_LOST_TRACE
+        keys = [str(key) for key in lacking]
+        if taken := _takes_as_its_own(writer, keys):
+            given = f"{taken}it cannot be given the tag"
+        else:
+            given = f"hb.{writer}() can also be given it"
+            if not all(_is_argument_name(key) for key in keys):
+                given += f", as {_writer_call(writer, keys)}"
         return (
             "A call the agent makes off the request needs contextvars.copy_context() to keep "
-            f"the tag; {writer} can also be given it"
+            f"the tag; {given}"
         )
 
     def _doubted(self, doubts: list[Doubt], correlate: Mapping[Any, Any]) -> list[str]:
         """Why each of ``doubts`` leaves the test unverified."""
         messages: list[str] = []
         for doubt in doubts:
-            name, writer = doubt.kind.name, f"hb.{doubt.kind.name}()"
+            name = doubt.kind.name  # and of the hb.<name>() that writes it
             if doubt.without is None:
+                lacking = _lacking(correlate, doubt.records)
                 messages.append(
                     f"expect.{name}: no `{name}` record for this test, and "
                     f"{self._read_untagged(len(doubt.records), doubt.records, correlate)}, so "
-                    f"nothing was checked. {self._keeps_the_tag(writer)}"
+                    f"nothing was checked. {self._keeps_the_tag(name, lacking)}"
                 )
                 continue
             messages.append(
@@ -2288,7 +2313,7 @@ class TestRunner:
                     doubt.records,
                     correlate,
                     fails=not doubt.without,
-                    writer=writer,
+                    writer=name,
                     why=doubt.without or doubt.with_them,
                 )
             )
@@ -2301,14 +2326,21 @@ class TestRunner:
 
     def _also_untagged(self, expect: Expect, window: Window, correlate: Mapping[Any, Any]) -> str:
         """Next to "not observed": the untagged records of ``window`` that ``expect`` checks."""
+        found = [
+            (kind, records)
+            for kind in KINDS
+            if kind.asked(expect) is not None and (records := kind.of(window))
+        ]
+        if not found:
+            return ""
         said = [
             self._read_untagged(
                 f"{len(records)} `{kind.name}` record{'s' * (len(records) > 1)}", records, correlate
             )
-            for kind in KINDS
-            if kind.asked(expect) is not None and (records := kind.of(window))
+            for kind, records in found
         ]
-        return f". {' and '.join(said)}, so nothing says which test they are of" if said else ""
+        they_are = "it is" if sum(len(records) for _, records in found) == 1 else "they are"
+        return f". {' and '.join(said)}, so nothing says which test {they_are} of"
 
     def _not_observed_otlp(self, others: int, correlate: dict[str, Any]) -> str:
         """Why no span is this test's (HB-48): its trace id is in no span read."""
