@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=d4af0b3acd8d commit=a9fd7ab -->
+<!-- source: README.md sha256=01760b2bd45b commit=0b15803 -->
 
-> Esta es una traducción del README en inglés en el commit `a9fd7ab`, y si las dos versiones difieren, vale el [README.md](README.md) en inglés.
+> Esta es una traducción del README en inglés en el commit `0b15803`, y si las dos versiones difieren, vale el [README.md](README.md) en inglés.
 
 <div align="center">
 
