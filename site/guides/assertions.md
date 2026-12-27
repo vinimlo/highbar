@@ -284,6 +284,8 @@ expect:
 
 A test with no `llm` record of its own is an `error`, never a pass: `fallback: false` would otherwise pass on an agent that records nothing. When another check already failed the test, it stays `failed`, and the missing records are named too.
 
+A record with no test context, next to records that have it, counts for no test, [as a tool call does](/reference/trace-contract#a-record-with-no-context). A test it would change, from passed to failed or the other way, is an `error` that says so. With `max_calls: 1`, a second call made in a thread that lost the context may be this test's or another's. So is the test before it, when the record comes late and would fail it. The run warns once, and only when one of its tests checks these records.
+
 ## What entered the prompt: `retrieval`
 
 A reply that is right can still be right by luck: with two near-identical manuals in the prompt, an agent can quote the right deadline in one round and the wrong one in the next. An agent that records what it put in the prompt, in a [`retrieval` record](/reference/trace-contract#retrieval-what-entered-the-prompt), lets the test check that directly:
@@ -304,7 +306,7 @@ expect:
 - `max_items`, `max_tokens`: for each prompt, one record each. Without a `tokens` of its own, a record's documents' `tokens` add up; when they cannot, the check fails and says so.
 - `chunks_in_order`: each document's chunks went in ascending.
 
-A test with no `retrieval` record of its own is an `error`, never a pass, as with [`llm`](#calls-to-the-model-llm).
+A test with no `retrieval` record of its own is an `error`, never a pass, and one with no test context counts for no test and leaves an `error` where it would change the result, both as with [`llm`](#calls-to-the-model-llm).
 
 ## A check of your own: `check`
 

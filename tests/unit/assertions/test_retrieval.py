@@ -69,3 +69,9 @@ def test_hb3_chunks_in_order() -> None:
     assert check_retrieval([_record(shuffled)], RetrievalExpect(chunks_in_order=True)) == [
         "retrieval: the chunks of 'tr-7' entered as [2, 0, 1], not in order"
     ]
+
+
+def test_one_item_too_many_is_one_item() -> None:
+    assert check_retrieval([_record(WARRANTY)], RetrievalExpect(max_items=0)) == [
+        "retrieval: record 1 put 1 item in the prompt, at most 0"
+    ]

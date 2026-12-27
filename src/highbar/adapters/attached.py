@@ -10,6 +10,12 @@ from highbar.adapters.ports import accepts_connections, endpoint_address
 from highbar.adapters.subprocess_adapter import AgentExit, AgentStartError
 
 
+class AgentNotReadyError(AgentStartError):
+    """An agent highbar did not start is not there, or its health check fails."""
+
+    headline = "the agent is not ready"
+
+
 class AttachedAgent:
     """Checks the agent is reachable before the run, and leaves it running after."""
 
@@ -20,7 +26,7 @@ class AttachedAgent:
         self._health_url = health_url
 
     def start(self) -> None:
-        """Raise ``AgentStartError`` unless the agent answers.
+        """Raise ``AgentNotReadyError`` unless the agent answers.
 
         With ``health``, it must answer 200; without it, the endpoint's port must
         accept connections. Without this check, an agent nobody started would turn
@@ -30,17 +36,17 @@ class AttachedAgent:
             try:
                 status = httpx.get(self._health_url, timeout=5.0).status_code
             except httpx.HTTPError as e:
-                raise AgentStartError(
+                raise AgentNotReadyError(
                     f"health check {self._health_url} failed: {e}. In attach mode (no 'start' "
                     "in the spec) the agent must already be running"
                 ) from None
             if status != 200:
-                raise AgentStartError(f"health check {self._health_url} answered {status}")
+                raise AgentNotReadyError(f"health check {self._health_url} answered {status}")
             return
 
         host, port = endpoint_address(self._endpoint)
         if not accepts_connections(host, port):
-            raise AgentStartError(
+            raise AgentNotReadyError(
                 f"nothing answers at {host}:{port}; in attach mode (no 'start' in the spec) "
                 "the agent must already be running"
             )

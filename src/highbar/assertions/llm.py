@@ -26,7 +26,7 @@ def check_llm(calls: list[LlmCall], expect: LlmExpect) -> list[str]:
     if expect.model is not None:
         answered = [(n, call) for n, call in enumerate(calls, 1) if call.error is None]
         if not answered:
-            failures.append(f"llm: every one of the {len(calls)} calls failed: none answered")
+            failures.append(f"llm: no call answered: {len(calls)} of {len(calls)} failed")
         elif (model := answered[-1][1].model) is None:
             # Matched as "", it would pass every not_contains (review of #67).
             failures.append(
