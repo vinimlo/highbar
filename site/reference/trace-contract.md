@@ -210,7 +210,7 @@ The mapping is versioned in highbar's code (`OTLP_MAPPING_VERSION`, now `0`). It
 |---|---|---|
 | a `tool` record | a span with `gen_ai.operation.name` = `execute_tool` | `openinference.span.kind` = `TOOL` |
 | `fn` | `gen_ai.tool.name`, else the span name after `execute_tool ` | `tool.name`, else the span name |
-| `args` | `gen_ai.tool.call.arguments`, a JSON object (as text or as a map) | `input.value`, a JSON object too |
+| `args` | `gen_ai.tool.call.arguments`, a JSON object (as text or as a map) | `input.value`, a JSON object with the arguments by name; highbar takes any JSON object there for them |
 | `result` | `gen_ai.tool.call.result`; text that is JSON is parsed | `output.value` |
 | `error` | status `ERROR` (its message), or `error.type` | the same |
 | `started_at`, `ended_at` | `startTimeUnixNano`, `endTimeUnixNano`; unknown when missing, never 0 | the same |

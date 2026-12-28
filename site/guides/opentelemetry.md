@@ -75,17 +75,18 @@ A span with status `ERROR`, or with an `error.type`, is a failed call: it does n
 
 ### LangGraph through OpenInference
 
-Tested with `openinference-instrumentation-langchain` 0.1.94, LangGraph 1.3.6 and highbar 0.4.1. Two kinds of test end in `error`, never in a pass:
+Tested with `openinference-instrumentation-langchain` 0.1.94, LangGraph 1.3.6 and highbar 0.4.1. Three cases need care:
 
-- **The agent calls a tool with one argument.** The span holds the bare value, `1042`, and highbar needs `{"order_id": "1042"}`. A call with two arguments is read.
-- **The agent calls no tool, and the test checks tool calls.** The instrumentation writes an `AGENT` span only for a graph or a node with "agent" in its name, and a graph is called `LangGraph` unless you name it. With a name, as in `create_agent(model, tools, name="support_agent")`, this test passes.
+- **A call whose only argument is a text.** The span holds the bare text, `1042`, and highbar needs `{"order_id": "1042"}`. The test ends in `error`. A single argument of another type is read, unless it is called `input` or `output`, and so is a call with two arguments.
+- **A call whose only argument reaches the span as a JSON object without its name.** That is a text that is a JSON object, or an object in an argument called `input` or `output`. highbar takes it for the arguments, so **the test can pass on a name the call does not have**. After `find_order(payload='{"order_id": "1042"}')`, `params: {order_id: "1042"}` passes, and a check on `payload` fails.
+- **No tool called, in a test that checks tool calls.** The test ends in `error`. The instrumentation writes an `AGENT` span only for a graph or a node with "agent" in its name, and a graph is called `LangGraph` unless you name it. With a name, as in `create_agent(model, tools, name="support_agent")`, this test passes.
 
 ```text
 → otel/traces.jsonl line 2: input.value of 'get_order' must be a JSON object, got int
 → not observed: no span in otel/traces.jsonl carries this test's trace id (…, sent in traceparent). …
 ```
 
-For tools with one argument, what works today is highbar's SDK in place of the spans. It records each argument by name. Put LangChain's `@tool` above `@hb.tool`, and see [connecting your agent](/guides/connecting-your-agent) for the rest:
+For the first two cases, what works today is highbar's SDK in place of the spans. It records each argument by name. Put LangChain's `@tool` above `@hb.tool`, and see [connecting your agent](/guides/connecting-your-agent) for the rest:
 
 ```python
 @tool
