@@ -1,3 +1,7 @@
+---
+description: What highbar's error messages mean and what to do, such as a port already in use, an agent that writes no trace or a missing trace file.
+---
+
 # Troubleshooting
 
 Every message below is copied from a real run, with long paths shortened to `…`. The first line of each tells you what happened; the rest says what to do.

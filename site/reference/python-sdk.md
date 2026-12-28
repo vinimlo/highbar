@@ -1,3 +1,7 @@
+---
+description: Record an AI agent's tool calls in Python with a decorator, hb.record or an ASGI middleware, using only the standard library.
+---
+
 # Python SDK
 
 ```python

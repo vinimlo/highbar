@@ -1,3 +1,8 @@
+---
+title: CLI commands, options and exit codes
+description: The highbar commands and their options, to run, validate and compare agent tests, and the exit codes that gate a CI job.
+---
+
 # CLI
 
 ```console

@@ -1,3 +1,7 @@
+---
+description: Run tests against an AI agent that is already running, such as a staging deploy or a container, with a clean session for each test.
+---
+
 # Attach mode and sessions
 
 Without `agent.start`, highbar attaches to an agent that is already running: a staging deploy, a container, an agent that needs its real database. highbar never starts or stops it, and never touches its trace file.

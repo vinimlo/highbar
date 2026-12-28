@@ -1,3 +1,8 @@
+---
+title: Exporting results to Braintrust
+description: Send the results of an agent test run to a Braintrust project as an experiment, from the terminal or from GitHub Actions.
+---
+
 # Exporting results
 
 highbar's verdict is the exit code and the report. To follow results over time in a tool you already use, send the report there after the run. `highbar run` itself never talks to any of them: a run is the same with or without an account, and a tool that is down never fails a test.

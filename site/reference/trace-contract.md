@@ -1,3 +1,7 @@
+---
+description: The JSON Lines format an agent in any language writes so that highbar can check its tool calls, their arguments, results and errors.
+---
+
 # Trace contract v1
 
 The trace file is how an agent tells highbar what it did. The Python SDK writes it; an agent in any other language writes it directly. The format is versioned so that both sides can change without breaking each other.

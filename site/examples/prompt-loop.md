@@ -1,3 +1,8 @@
+---
+title: Prompt loop that tests each change
+description: A script that tries changes to an agent's system prompt and adopts one only when it passes more tests and breaks none that passed before.
+---
+
 # Prompt loop
 
 A script that tries changes to an agent's system prompt and adopts one only when highbar's results support it. The source, with a run's full output, is [`examples/prompt-loop`](https://github.com/vinimlo/highbar/tree/main/examples/prompt-loop).

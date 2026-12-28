@@ -1,3 +1,7 @@
+---
+description: Install highbar, run a YAML spec against an example agent in three commands, and see the test fail when it calls a forbidden tool.
+---
+
 # Quick start
 
 You need Python 3.11 or newer. A virtual environment keeps the example's packages apart from yours:

@@ -1,3 +1,7 @@
+---
+description: Test the tool calls of an agent instrumented with OpenTelemetry, from the spans the Collector writes to a file, without highbar's SDK.
+---
+
 # OpenTelemetry traces
 
 An agent already instrumented with OpenTelemetry does not need highbar's SDK: highbar can read the spans it exports. The OpenTelemetry Collector writes them to a file with its `file` exporter, and highbar reads that file as it reads its own [trace contract](/reference/trace-contract), from where it stopped last time.

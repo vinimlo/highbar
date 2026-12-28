@@ -1,3 +1,8 @@
+---
+title: Variations of a test message
+description: Run an agent test with LLM paraphrases of its message, generated once and committed, so CI sends the same sentences every time.
+---
+
 # Variations
 
 Users do not phrase a request the way the spec author did. `variations` runs a test with paraphrases of its trigger, and the test passes only if every phrasing does:

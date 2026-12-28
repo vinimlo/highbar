@@ -1,3 +1,7 @@
+---
+description: An example agent that picks its tools with an OpenAI-compatible model, tested several times per message because its answers vary.
+---
+
 # OpenAI-compatible agent
 
 The [quickstart agent](/examples/quickstart) with a model in place of the rules: the model reads the conversation and decides which tools to call. The source is [`examples/openai-agent`](https://github.com/vinimlo/highbar/tree/main/examples/openai-agent).

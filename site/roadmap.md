@@ -1,3 +1,7 @@
+---
+description: What highbar does not do yet and might do next, such as tool stubs, SDKs in other languages and LLM-graded checks, with no dates.
+---
+
 # Roadmap
 
 highbar 0.1 does what the rest of this site describes. These are the things it deliberately does not do yet, and might next. There are no dates.
