@@ -73,6 +73,28 @@ A tool call is a span that the [GenAI semantic conventions](https://opentelemetr
 
 A span with status `ERROR`, or with an `error.type`, is a failed call: it does not satisfy an expected call unless the call declares `error`, and a `forbid` fails on it as on any call.
 
+### LangGraph through OpenInference
+
+Tested with `openinference-instrumentation-langchain` 0.1.94, LangGraph 1.3.6 and highbar 0.4.1. Two kinds of test end in `error`, never in a pass:
+
+- **The agent calls a tool with one argument.** The span holds the bare value, `1042`, and highbar needs `{"order_id": "1042"}`. A call with two arguments is read.
+- **The agent calls no tool, and the test checks tool calls.** The instrumentation writes an `AGENT` span only for a graph or a node with "agent" in its name, and a graph is called `LangGraph` unless you name it. With a name, as in `create_agent(model, tools, name="support_agent")`, this test passes.
+
+```text
+→ otel/traces.jsonl line 2: input.value of 'get_order' must be a JSON object, got int
+→ not observed: no span in otel/traces.jsonl carries this test's trace id (…, sent in traceparent). …
+```
+
+For tools with one argument, what works today is highbar's SDK in place of the spans. It records each argument by name. Put LangChain's `@tool` above `@hb.tool`, and see [connecting your agent](/guides/connecting-your-agent) for the rest:
+
+```python
+@tool
+@hb.tool
+def get_order(order_id: str) -> dict:
+    """Look an order up."""
+    return db.orders.get(order_id)
+```
+
 ## List the tools
 
 An OTLP file declares no tools. A guardrail rests on the absence of a span: `forbid: [refund]` passes when no `refund` span was read, and that cannot tell a tool that was not called from a tool whose calls emit no span, or from a name typed wrong. So `traces.tools` lists the agent's tools, as highbar's SDK declares them for its own format:
