@@ -14,6 +14,8 @@ import yaml
 
 SITE = Path(__file__).resolve().parents[2] / "site"
 HOME = SITE / "index.md"
+# Where the home page's description is written, as the site's own.
+CONFIG = SITE / ".vitepress" / "config.ts"
 PAGES = sorted(p for p in SITE.rglob("*.md") if "node_modules" not in p.parts and p != HOME)
 # Past about this many characters, a search result cuts the sentence.
 MAX_LENGTH = 160
@@ -48,3 +50,13 @@ def test_no_two_pages_share_a_description() -> None:
             pages.setdefault(text.casefold(), []).append(str(page.relative_to(SITE)))
     shared = [" and ".join(names) for names in pages.values() if len(names) > 1]
     assert not shared, f"these pages have the same description: {'; '.join(shared)}"
+
+
+def test_no_page_repeats_the_home_page() -> None:
+    config = CONFIG.read_text(encoding="utf-8")
+    copies = [
+        str(page.relative_to(SITE))
+        for page in PAGES
+        if (text := _description(page)) and text.casefold() in config.casefold()
+    ]
+    assert not copies, f"these pages have the home page's description: {', '.join(copies)}"
