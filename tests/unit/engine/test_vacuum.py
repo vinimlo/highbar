@@ -740,6 +740,8 @@ run: {setup: "python deploy.py %s"}
         pytest.param(SESSION % "support", SESSION % "billing", id="session"),
         pytest.param(RUN % "support", RUN % "billing", id="run"),
         pytest.param(ATTACHED, ATTACHED + 'correlate: {chat: "{{test.id}}"}\n', id="correlate"),
+        # It changes nothing here, and the rule is one: the whole block.
+        pytest.param(ATTACHED, ATTACHED + "timeout: 9000\n", id="timeout"),
     ],
 )
 def test_i60_two_agents_on_the_same_endpoint(tmp_path: Path, guard: str, proof: str) -> None:
@@ -751,9 +753,9 @@ def test_i60_two_agents_on_the_same_endpoint(tmp_path: Path, guard: str, proof: 
     [ATTACHED, ASKS % "support", SESSION % "support", RUN % "support"],
     ids=["traces", "request", "session", "run"],
 )
-def test_i60_two_files_with_the_same_settings_are_one_agent(tmp_path: Path, agent: str) -> None:
-    # How long highbar waits is no part of which agent it is.
-    assert _two_agents(tmp_path, agent, agent + "timeout: 9000\n") == [(), ()]
+def test_i60_two_files_with_the_same_agent_block_are_one_agent(tmp_path: Path, agent: str) -> None:
+    # Equal as parsed: 60000 is the default.
+    assert _two_agents(tmp_path, agent, agent + "timeout: 60000\n") == [(), ()]
 
 
 def test_i60_order_and_once_each(tmp_path: Path) -> None:

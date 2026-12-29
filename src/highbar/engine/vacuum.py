@@ -74,13 +74,14 @@ def unproven_forbids(specs: Sequence[Spec]) -> list[tuple[str, ...]]:
 
     A tool the agent calls without recording is never seen, so its guardrail is green
     whatever the agent does. A test that can only end as it must when the call was seen
-    rules that out, in any spec of the same agent, read the same way.
+    rules that out, in any spec whose whole ``agent`` block is equal. Less than that hides
+    a tool: one endpoint can serve two agents, chosen by the request or by a hook, and one
+    agent can write two files. A difference that changes nothing costs a line too many.
     """
-    shown = [(_agent(spec), set(_tools_shown(spec))) for spec in specs]
+    shown = [(spec.agent, set(_tools_shown(spec))) for spec in specs]
     unproven: list[tuple[str, ...]] = []
     for spec in specs:
-        agent = _agent(spec)
-        seen = {name for other, names in shown if other == agent for name in names}
+        seen = {name for agent, names in shown if agent == spec.agent for name in names}
         # A `forbid` in a control says what the control does, not what the agent must not.
         forbidden = dict.fromkeys(
             name
@@ -91,18 +92,6 @@ def unproven_forbids(specs: Sequence[Spec]) -> list[tuple[str, ...]]:
         )
         unproven.append(tuple(name for name in forbidden if name not in seen))
     return unproven
-
-
-def _agent(spec: Spec) -> tuple[object, ...]:
-    """What decides which agent answers a spec, and which of its records highbar reads.
-
-    One endpoint can serve several agents, chosen by the request or by what a hook opened,
-    and one agent can write two files. A difference that changes nothing costs a line too
-    many, and a missed one hides a tool nothing shows being seen (review of #141).
-    """
-    a = spec.agent
-    chosen = (a.endpoint, a.start, a.request, a.session, a.run)
-    return (*chosen, a.traces, a.trace_format, a.correlate)
 
 
 def _tools_shown(spec: Spec) -> Iterator[str]:

@@ -4,7 +4,7 @@
 
 ### Added
 
-- `highbar vacuum` names the forbidden tools that no test shows highbar seeing. An agent that calls a tool without recording it is never caught, so `forbid: [refund]` stayed green and nothing in the specs could tell. After the tests of each spec, `! no test shows highbar seeing a call to: refund` lists them. A test that expects the call settles it, and so does a negative control that checks only that `forbid`, in any spec with the same agent settings. The exit code does not change.
+- `highbar vacuum` names the forbidden tools that no test shows highbar seeing. An agent that calls a tool without recording it is never caught, so `forbid: [refund]` stayed green and nothing in the specs could tell. After the tests of each spec, `! no test shows highbar seeing a call to: refund` lists them. A test that expects the call settles it, and so does a negative control that checks only that `forbid`, in any of the specs passed with it whose `agent` block is equal. The exit code does not change.
 
 ## 0.4.1
 

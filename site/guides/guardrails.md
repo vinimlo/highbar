@@ -165,7 +165,7 @@ What counts, in any of the specs you pass to `vacuum` that is for the same agent
 - a test that expects the call by that one name, in any turn, failed (`error: true`) or not. A list of names does not count, because any of them makes the test pass;
 - a negative control (`expect_status: failed`) that checks nothing but `forbid` with that one tool, in a spec with no `defaults.budget`. With anything else to check, it could fail without the call being seen.
 
-Two specs are for the same agent when these keys of `agent` are equal: `endpoint`, `start`, `request`, `session`, `run`, `correlate`, and the path and format of `traces`. One endpoint can serve two agents, and one agent can write two files, so a call seen through one spec says nothing about another that differs there. They are compared as written: `localhost` and `127.0.0.1` are two agents. If the line names a tool that another file proves, pass both files, or their folder, and make those keys the same.
+Two specs are for the same agent when their whole `agent` block is equal, with the defaults filled in. One endpoint can serve two agents, and one agent can write two files, so a call seen through one spec says nothing about another whose block differs. `localhost` and `127.0.0.1` count as two agents. If the line names a tool that another file proves, pass both files, or their folder, and give them the same `agent` block.
 
 `vacuum` cannot tell when the tests of one spec reach different agents, chosen by <code v-pre>{{test.args.*}}</code> in the request. Give each agent its own spec.
 
