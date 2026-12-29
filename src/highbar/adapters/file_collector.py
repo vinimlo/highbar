@@ -37,7 +37,8 @@ from pathlib import Path
 from typing import Any
 
 from highbar._narrow import as_dict, as_list
-from highbar.adapters.otlp import OtlpLineError, ToolRequests, add_otlp, name_arguments, tool_names
+from highbar.adapters.langchain_args import Models
+from highbar.adapters.otlp import OtlpLineError, add_otlp, name_arguments, tool_names
 from highbar.domain.models import (
     Hello,
     LlmCall,
@@ -90,12 +91,12 @@ class FileTraceCollector:
         path: str | Path,
         *,
         trace_format: str = "highbar",
-        requests: ToolRequests | None = None,
+        models: Models | None = None,
     ) -> None:
         self._path = Path(path)
         self._otlp = trace_format == "otlp"
-        # What the models asked for, in every read of the run. Several files share one.
-        self._requests = requests if requests is not None else ToolRequests()
+        # What the models' spans say of the tools, in every read of the run. Files share one.
+        self._models = models if models is not None else Models()
 
     @property
     def path(self) -> Path:
@@ -126,9 +127,9 @@ class FileTraceCollector:
             window = self.read(since)
         except TraceFormatError as e:
             if e.window is not None:
-                name_arguments(e.window, self._requests)
+                name_arguments(e.window, self._models)
             raise
-        name_arguments(window, self._requests)
+        name_arguments(window, self._models)
         return window
 
     def read(self, since: int) -> Window:
@@ -152,7 +153,7 @@ class FileTraceCollector:
         for raw in complete.splitlines(keepends=True):
             try:
                 if self._otlp:
-                    _add_otlp(window, raw, self._requests)
+                    _add_otlp(window, raw, self._models)
                 else:
                     _add(window, raw)
             except _BadLine as e:
@@ -284,7 +285,7 @@ class GlobTraceCollector:
     def __init__(self, pattern: str | Path, *, trace_format: str = "highbar") -> None:
         self._pattern = str(pattern)
         self._format = trace_format
-        self._requests = ToolRequests()
+        self._models = Models()
         # Checkpoint 0 is every file from its start; each later one, the offsets it holds.
         self._marks: list[dict[Path, int]] = [{}]
         # Every name a checkpoint has held an offset for: the name a file is read by.
@@ -322,7 +323,7 @@ class GlobTraceCollector:
             windows.append(window)
             ends[file] = window.end
         merged = _merged(windows, end=self._mark(ends))
-        name_arguments(merged, self._requests)
+        name_arguments(merged, self._models)
         if problem is not None:
             raise TraceFormatError(str(problem), merged)
         return merged
@@ -341,7 +342,7 @@ class GlobTraceCollector:
         return found
 
     def _reader(self, file: Path) -> FileTraceCollector:
-        return FileTraceCollector(file, trace_format=self._format, requests=self._requests)
+        return FileTraceCollector(file, trace_format=self._format, models=self._models)
 
     def _files(self, known: Collection[Path] = ()) -> list[Path]:
         """Each file the glob matches, once, by one of its names (review of #52).
@@ -461,12 +462,12 @@ def _object(raw: bytes) -> dict[str, Any]:
     return record
 
 
-def _add_otlp(window: Window, raw: bytes, requests: ToolRequests) -> None:
+def _add_otlp(window: Window, raw: bytes, models: Models) -> None:
     """The spans of one OTLP line, added whole or, if the line cannot be read, not at all."""
     if not raw.strip():
         return
     try:
-        add_otlp(window, _object(raw), requests)
+        add_otlp(window, _object(raw), models)
     except OtlpLineError as e:
         raise _BadLine(str(e)) from None
 

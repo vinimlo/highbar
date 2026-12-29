@@ -24,23 +24,25 @@ from highbar.domain.models import (
     Test as Case,
 )
 from highbar.engine.runner import TestRunner as Runner
-from tests.otlp_spans import LANGCHAIN, langchain_tool, line, model_span
+from tests.otlp_spans import LANGCHAIN, declares, langchain_tool, line, model_span
 
 ORDER = {"order_id": "1042"}
 
 
-class _Agent:
-    """Writes the spans of one LangGraph turn: the model's and the tool's, or only the tool's
-    when code called it."""
+ONE = declares("order_id", order_id="string")
 
-    def __init__(self, path: Path, args: dict[str, Any], value: str, *, model: bool) -> None:
-        self._path, self._args, self._value, self._model = path, args, value, model
+
+class _Agent:
+    """Writes the spans of one LangGraph turn: the tool's, after the one of the model that was
+    offered it with ``schema``, unless that is None."""
+
+    def __init__(self, path: Path, value: str, schema: dict[str, Any] | None) -> None:
+        self._path, self._value, self._schema = path, value, schema
 
     def send(self, message: str, *, values: Any) -> str:
-        call_id = "call_1" if self._model else None
-        spans = [langchain_tool(values.test_id, "get_order", self._value, call_id=call_id)]
-        if self._model:
-            spans.insert(0, model_span(values.test_id, ("call_1", "get_order", self._args)))
+        spans = [langchain_tool(values.test_id, "get_order", self._value)]
+        if self._schema is not None:
+            spans.insert(0, model_span(values.test_id, tools={"get_order": self._schema}))
         with open(self._path, "a", encoding="utf-8") as f:
             f.write("".join(line(one, scope=LANGCHAIN) for one in spans))
         return "ok"
@@ -50,9 +52,8 @@ def _run(
     tmp_path: Path,
     expect: Expect,
     *,
-    args: dict[str, Any] = ORDER,
+    schema: dict[str, Any] | None = ONE,
     value: str = "1042",
-    model: bool = True,
 ) -> TestResult:
     path = tmp_path / "otel.jsonl"
     path.touch()
@@ -64,7 +65,7 @@ def _run(
     )
     runner = Runner(
         adapter=MagicMock(),
-        client=_Agent(path, args, value, model=model),  # pyright: ignore[reportArgumentType]
+        client=_Agent(path, value, schema),  # pyright: ignore[reportArgumentType]
         collector=FileTraceCollector(path, trace_format="otlp"),
         assertions=[FunctionCallsAssertion()],
         reporter=MagicMock(),
@@ -88,13 +89,13 @@ def test_lg2_the_right_params_pass_and_the_wrong_ones_fail(tmp_path: Path) -> No
 
 
 def test_lg1_params_on_a_bare_value_are_an_error_that_says_why(tmp_path: Path) -> None:
-    test = _run(tmp_path, _params(order_id="1042"), model=False)
+    test = _run(tmp_path, _params(order_id="1042"), schema=None)
 
     assert test.status is Status.ERROR
     (error,) = test.errors
     assert "the arguments of 'get_order' are not known, so `params` was not checked" in error
-    assert "a bare value with no argument name" in error
-    assert "ToolNode" in error and "highbar's SDK" in error
+    assert "no model's span of the trace declares the tool" in error
+    assert "highbar's SDK" in error
     # Content capture is on: the advice for GenAI spans would send them the wrong way.
     assert "OTEL_INSTRUMENTATION" not in error
 
@@ -102,30 +103,38 @@ def test_lg1_params_on_a_bare_value_are_an_error_that_says_why(tmp_path: Path) -
 def test_lg1_a_test_that_only_names_the_tool_does_not_need_its_arguments(tmp_path: Path) -> None:
     named = Expect(function_calls=[FunctionCallExpect(name="get_order")])
 
-    assert _run(tmp_path, named, model=False).status is Status.PASSED
+    assert _run(tmp_path, named, schema=None).status is Status.PASSED
 
 
 def test_lg1_forbid_sees_a_call_whose_arguments_were_not_seen(tmp_path: Path) -> None:
-    assert _run(tmp_path, Expect(forbid=["get_order"]), model=False).status is Status.FAILED
-    assert _run(tmp_path, Expect(forbid=["refund"]), model=False).status is Status.PASSED
+    assert _run(tmp_path, Expect(forbid=["get_order"]), schema=None).status is Status.FAILED
+    assert _run(tmp_path, Expect(forbid=["refund"]), schema=None).status is Status.PASSED
 
 
-@pytest.mark.parametrize("args", [{"payload": json.dumps(ORDER)}, {"input": ORDER}])
+@pytest.mark.parametrize(
+    ("schema", "args"),
+    [
+        (declares("payload", payload="string"), {"payload": json.dumps(ORDER)}),
+        (declares("input", input="object"), {"input": ORDER}),
+    ],
+)
 def test_lg4_params_on_the_inner_names_fail_and_on_the_argument_pass(
-    tmp_path: Path, args: dict[str, Any]
+    tmp_path: Path, schema: dict[str, Any], args: dict[str, Any]
 ) -> None:
     value = json.dumps(ORDER)
 
-    inner = _run(tmp_path, _params(order_id="1042"), args=args, value=value)
-    real = _run(tmp_path, _params(**args), args=args, value=value)
+    inner = _run(tmp_path, _params(order_id="1042"), schema=schema, value=value)
+    real = _run(tmp_path, _params(**args), schema=schema, value=value)
 
     assert (inner.status, real.status) == (Status.FAILED, Status.PASSED)
 
 
-def test_lg4_an_object_with_no_models_span_is_an_error_that_says_why(tmp_path: Path) -> None:
-    test = _run(tmp_path, _params(order_id="1042"), value=json.dumps(ORDER), model=False)
+def test_lg4_an_object_with_two_readings_is_an_error_that_names_them(tmp_path: Path) -> None:
+    schema = declares("order_id", order_id="string", reason={"type": "string", "default": ""})
+    value = json.dumps({**ORDER, "reason": "late"})
+
+    test = _run(tmp_path, _params(order_id="1042"), schema=schema, value=value)
 
     assert test.status is Status.ERROR
     (error,) = test.errors
-    assert "may be the value of a single argument" in error
-    assert "ToolNode" in error
+    assert "('order_id' or the named arguments)" in error

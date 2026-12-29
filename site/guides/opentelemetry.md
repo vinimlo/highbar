@@ -69,7 +69,7 @@ A span of a trace highbar did send, read after its own test's window, is that te
 
 ## What highbar reads
 
-A tool call is a span that the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (in Development status, so they may still change) call `execute_tool`, or an OpenInference `TOOL` span. A turn, with its reply text and its tokens, is an `invoke_agent` span or an OpenInference `AGENT` span. The full mapping is in [the trace contract](/reference/trace-contract#opentelemetry-spans-otlp). From an OpenInference `LLM` span, highbar reads only the tool calls the model asked for. Other spans (`chat`, `RETRIEVER`...) are not read yet.
+A tool call is a span that the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (in Development status, so they may still change) call `execute_tool`, or an OpenInference `TOOL` span. A turn, with its reply text and its tokens, is an `invoke_agent` span or an OpenInference `AGENT` span. The full mapping is in [the trace contract](/reference/trace-contract#opentelemetry-spans-otlp). From an OpenInference `LLM` span, highbar reads only the tools the model was offered and the calls it asked for. Other spans (`chat`, `RETRIEVER`...) are not read yet.
 
 A span with status `ERROR`, or with an `error.type`, is a failed call: it does not satisfy an expected call unless the call declares `error`, and a `forbid` fails on it as on any call.
 
@@ -77,24 +77,27 @@ A span with status `ERROR`, or with an `error.type`, is a failed call: it does n
 
 Tested with `openinference-instrumentation-langchain` 0.1.94 and LangGraph 1.3.6.
 
-The tool's span does not always name the arguments. A single text argument is the bare text, `1042`, and a single argument called `input` or `output` is its bare value. An object may be the arguments, or a text that holds JSON. So highbar takes the names from the span of the model that asked for the call, and the values from the tool's span, which is what ran:
+The tool's span does not always name the arguments. A single text argument is the bare text, `1042`, and a single argument called `input` or `output` is its bare value. An object may be the arguments, or a text that holds JSON. So highbar takes the names from the tool's schema, which the span of a model that was offered the tool carries (`bind_tools`, or `create_agent`), and the values from the tool's span, which is what ran:
 
-| How the tool runs | `params` on one text argument | `params` on two or more arguments |
+| The tool | The call | `params` |
 |---|---|---|
-| LangGraph's `ToolNode`, which `create_agent` uses too | checked | checked |
-| your own node, with `tool.invoke(tool_call["args"])`, as in LangGraph's quickstart | `error` | checked |
-| your code, and no model asked for the call | `error` | `error` |
+| `get_order(order_id: str)` | any | checked |
+| `cancel_order(order_id: str, reason: str)` | any | checked |
+| `ship_order(order_id: str, carrier: str = "any")` | with `order_id` only | checked |
+| | with both | checked when a model asked for exactly these arguments, else `error` |
+| `find_customer(email: str = "", order_id: str = "")` | with one of them | `error`: the text could be either |
 
-`ToolNode` writes the call's id in the tool's span, and the id leads to the model's request. Without the id, highbar reads an object only when a model in the same trace asked for that same object. A single argument that is not a text, such as `{"ids": [1, 2]}`, is an object too, and follows the last column, unless it is called `input` or `output`: then it follows the middle one.
+It does not matter whether LangGraph's `ToolNode` runs the tool or your own node does, with `tool.invoke(tool_call["args"])` as in LangGraph's quickstart. When code changes a call between the model and the tool, highbar reads what the tool got.
 
 The arguments are also unknown, and a `params` check is an `error`, when:
 
-- the model's span is not in the file;
-- two models asked for different calls under the same id;
-- code changed the call between the model and the tool, as a `wrap_tool_call` can.
+- no model's span in the trace declares the tool: the model is not traced, or only your code knows the tool;
+- a model asked for a name the tool does not declare, or for another type, and LangChain ran the call without it or converted it;
+- the call failed, and no model asked for the arguments its span would mean;
+- the value is redacted (`hide_inputs`), or was cut short by a length limit.
 
 ```text
-→ the arguments of 'get_order' are not known, so `params` was not checked: its span holds a bare value with no argument name, and the span has no id of the call: let LangGraph's ToolNode run the tool a model asked for, or record the tool with highbar's SDK
+→ the arguments of 'find_customer' are not known, so `params` was not checked: more than one call would leave what its span holds ('email' or 'order_id'): record the tool with highbar's SDK
 ```
 
 A test that only names the tool, and `forbid`, do not need the arguments, and work in every case.

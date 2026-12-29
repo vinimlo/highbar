@@ -104,12 +104,13 @@ def langchain_tool(
     input_value: str | None,
     *,
     call_id: str | None = "call_1",
+    mime_type: str | None = None,
     **fields: Any,
 ) -> dict[str, Any]:
-    """The `TOOL` span of `openinference-instrumentation-langchain` 0.1.94 for a call that
-    LangGraph's ToolNode ran, cut to what highbar reads. ``input_value`` is as it writes it:
-    one text argument is the bare text, one named `input` or `output` its bare value, and
-    anything else a JSON object with the names. A tool that code called has no ``call_id``."""
+    """The `TOOL` span of `openinference-instrumentation-langchain` 0.1.94, cut to what highbar
+    reads. ``input_value`` is as it writes it: one text argument is the bare text, one named
+    `input` or `output` its bare value, and anything else a JSON object with the names. Only
+    a call that LangGraph's ToolNode ran has a ``call_id``."""
     metadata: dict[str, Any] = {"langgraph_node": "tools"}
     if call_id is not None:
         metadata["lc_tool_call_id"] = call_id
@@ -120,14 +121,34 @@ def langchain_tool(
     }
     if input_value is not None:
         attributes["input.value"] = input_value
+    if mime_type is not None:
+        attributes["input.mime_type"] = mime_type
     return span(trace_id, name, attributes, **fields)
 
 
+def declares(*required: str, **properties: Any) -> dict[str, Any]:
+    """A tool's parameters, as LangChain writes them: a type by name, or a whole schema."""
+    typed = {k: {"type": v} if isinstance(v, str) else v for k, v in properties.items()}
+    schema: dict[str, Any] = {"properties": typed, "type": "object"}
+    return {**schema, "required": list(required)} if required else schema
+
+
 def model_span(
-    trace_id: str, *calls: tuple[str, str, dict[str, Any] | str], **fields: Any
+    trace_id: str,
+    *calls: tuple[str, str, dict[str, Any] | str],
+    tools: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
+    **fields: Any,
 ) -> dict[str, Any]:
-    """The `LLM` span of a model that asked for ``calls``: (call id, tool, arguments)."""
+    """The `LLM` span of a model that was offered ``tools`` and asked for ``calls``: (call id,
+    tool, arguments). A mapping of tools is written as `langchain-openai` writes them."""
     attributes: dict[str, Any] = {"openinference.span.kind": "LLM"}
+    if isinstance(tools, dict):
+        tools = [
+            {"type": "function", "function": {"name": name, "parameters": schema}}
+            for name, schema in tools.items()
+        ]
+    for n, one in enumerate(tools or []):
+        attributes[f"llm.tools.{n}.tool.json_schema"] = json.dumps(one)
     for n, (call_id, name, arguments) in enumerate(calls):
         call = f"llm.output_messages.0.message.tool_calls.{n}.tool_call"
         attributes[f"{call}.id"] = call_id

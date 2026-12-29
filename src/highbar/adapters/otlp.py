@@ -14,8 +14,9 @@ The mapping is versioned here, with the conventions it was written against:
 - OpenInference span kinds: ``openinference.span.kind = TOOL`` is a tool call
   (``tool.name``, ``input.value``, ``output.value``); ``AGENT`` is a turn
   (``output.value``, ``llm.token_count.prompt`` and ``completion``, ``llm.model_name``,
-  ``llm.provider``). An ``LLM`` span is read for one thing: the tool calls the model asked
-  for (``llm.output_messages.N.message.tool_calls.M``), which name a tool's arguments.
+  ``llm.provider``). An ``LLM`` span is read for one thing, the names of a tool's arguments:
+  the tools it was offered (``llm.tools.N.tool.json_schema``) and the calls it asked for
+  (``llm.output_messages.N.message.tool_calls.M``).
 
 A failed call is a span with status ERROR or an ``error.type``. Spans of other kinds
 (``chat``, ``RETRIEVER``...) are not read in v1.
@@ -28,14 +29,9 @@ Arguments and results are opt-in in the GenAI conventions. A tool span without i
 arguments is read with ``has_args`` False, so a ``params`` check on it is unverified,
 never a pass on an empty ``{}``.
 
-OpenInference's LangChain instrumentation does not always write the arguments' names (LG).
-One text argument is the bare text, one named ``input`` or ``output`` is its bare value, and
-anything else is an object with the names. So a bare value names nothing, and an object may
-be the arguments, or the value of the only one. What the model asked for tells them apart:
-the names come from its span, by the call's id (``lc_tool_call_id`` in ``metadata``, which
-LangGraph's ToolNode writes), and the values stay those of the tool's span, which is what
-ran. Without the id, an object is read only when a model of the trace asked for that very
-object. What neither proves is ``has_args`` False, with the reason in ``args_unseen``.
+OpenInference's LangChain instrumentation does not always write the arguments' names (LG):
+``highbar.adapters.langchain_args`` reads them. What it cannot read is ``has_args`` False,
+with the reason in ``args_unseen``.
 """
 
 from __future__ import annotations
@@ -48,6 +44,8 @@ from dataclasses import dataclass, fields
 from typing import Any
 
 from highbar._narrow import as_dict, as_list
+from highbar.adapters import langchain_args
+from highbar.adapters.langchain_args import Models, Request, read_arguments, tool_schema
 from highbar.domain.models import Trace, TurnRecord, Usage, Window
 
 OTLP_MAPPING_VERSION = 1
@@ -60,49 +58,15 @@ _STATUS_ERROR = (2, "2", "STATUS_CODE_ERROR")
 _TRACE_ID = re.compile(r"^[0-9a-fA-F]{32}$")
 _NO_TRACE = "0" * 32
 
-# The scope of the instrumentation that writes one argument as its bare value.
-_LANGCHAIN = "openinference.instrumentation.langchain"
+_OFFERED = re.compile(r"llm\.tools\.\d+\.tool\.json_schema")
 _REQUESTED = re.compile(
     r"llm\.output_messages\.(\d+)\.message\.tool_calls\.(\d+)"
     r"\.tool_call\.(id|function\.name|function\.arguments)"
 )
 
-# Why the arguments of a call are not known: what its span holds, and why no model tells.
-_BARE = "its span holds a bare value with no argument name"
-_AMBIGUOUS = "its span holds a JSON object that may be the value of a single argument"
-_SDK = "record the tool with highbar's SDK"
-_TOOL_NODE = f"let LangGraph's ToolNode run the tool a model asked for, or {_SDK}"
-
 
 class OtlpLineError(ValueError):
     """A line of OTLP that cannot be read: the collector names its line."""
-
-
-@dataclass(frozen=True)
-class _Request:
-    """A tool call a model asked for. ``args`` is None when they are not a JSON object."""
-
-    trace_id: str
-    call_id: str | None
-    name: str | None
-    args: dict[str, Any] | None
-
-
-class ToolRequests:
-    """The tool calls the models asked for, kept for the run: a tool's span may be on another
-    line, in a later read or in another file than its model's."""
-
-    def __init__(self) -> None:
-        self._by_trace: dict[str, list[_Request]] = {}
-
-    def add(self, request: _Request) -> None:
-        asked = self._by_trace.setdefault(request.trace_id, [])
-        # The same span read twice, or a call two instrumentations saw, is one request.
-        if request not in asked:
-            asked.append(request)
-
-    def of(self, trace_id: str) -> list[_Request]:
-        return self._by_trace.get(trace_id, [])
 
 
 @dataclass(frozen=True)
@@ -112,18 +76,19 @@ class _UnnamedCall(Trace):
     raw: Any = None  # input.value, as written
     call_id: str | None = None
     langchain: bool = False
+    is_json: bool = False  # what input.mime_type says
 
 
-def add_otlp(window: Window, request: dict[str, Any], requests: ToolRequests) -> None:
+def add_otlp(window: Window, request: dict[str, Any], models: Models) -> None:
     """Add the tool calls and turns of one ExportTraceServiceRequest to ``window``, and what
-    its models asked for to ``requests``. The window is whole only after ``name_arguments``.
+    its models' spans say of the tools to ``models``. ``name_arguments`` completes the window.
 
     Raises ``OtlpLineError`` for the whole line, before adding anything: a span that
     cannot be read could be a tool call, and half a line would hide it.
     """
     tools: list[Trace] = []
     turns: list[TurnRecord] = []
-    asked: list[_Request] = []
+    said: list[tuple[str, list[tuple[str, dict[str, Any]]], list[Request]]] = []
     for raw_span, scope in _spans(request):
         span = as_dict(raw_span)
         if span is None:
@@ -134,38 +99,43 @@ def add_otlp(window: Window, request: dict[str, Any], requests: ToolRequests) ->
             tools.append(_tool(span, attrs, scope))
         elif kind == "turn":
             turns.append(_turn(span, attrs))
-        elif kind == "model":
-            asked.extend(_asked(span, attrs))
+        elif kind == "model" and (trace_id := _known_trace(span)) is not None:
+            said.append((trace_id, _offered(attrs), _asked(attrs)))
     window.tools.extend(tools)
     window.turns.extend(turns)
-    for one in asked:
-        requests.add(one)
+    for trace_id, schemas, requests in said:
+        models.add(trace_id, schemas, requests)
 
 
-def name_arguments(window: Window, requests: ToolRequests) -> None:
-    """Give each call of ``window`` whose span did not name its arguments the names the model
-    asked for, or the reason they are not known. Once every line of the read is in."""
+def name_arguments(window: Window, models: Models) -> None:
+    """Give each call of ``window`` whose span does not say what its arguments are the ones it
+    ran with, or the reason they are not known. Once every line of the read is in."""
     window.tools[:] = [
-        _named(call, requests) if isinstance(call, _UnnamedCall) else call for call in window.tools
+        _named(call, models) if isinstance(call, _UnnamedCall) else call for call in window.tools
     ]
 
 
-def _named(call: _UnnamedCall, requests: ToolRequests) -> Trace:
-    asked = requests.of(call.context["test"])
-    args, unseen = (
-        _by_id(call, [r for r in asked if r.call_id == call.call_id])
-        if call.call_id is not None
-        else _by_value(call, [r for r in asked if r.name == call.fn])
-    )
-    if args is None and not call.langchain:
+def _named(call: _UnnamedCall, models: Models) -> Trace:
+    if call.langchain:
+        trace_id = call.context["test"]
+        args, unseen = read_arguments(
+            call.raw,
+            is_json=call.is_json,
+            failed=call.error is not None,
+            schemas=models.schemas(trace_id, call.fn),
+            asked=models.requests(trace_id, call.fn, call.call_id),
+        )
+    else:
         # Another instrumentation's object is the arguments, as it wrote them.
         args = as_dict(_json_value(call.raw))
+        unseen = (
+            "its span holds a bare value with no argument name: record the tool with highbar's SDK"
+        )
     values = _fields(call)
     if args is not None:
         values.update(args=args, has_args=True)
     else:
-        holds = _AMBIGUOUS if as_dict(_json_value(call.raw)) is not None else _BARE
-        values.update(args_unseen=f"{holds}, and {unseen}")
+        values.update(args_unseen=unseen)
     return Trace(**values)
 
 
@@ -173,73 +143,35 @@ def _fields(call: Trace) -> dict[str, Any]:
     return {f.name: getattr(call, f.name) for f in fields(Trace)}
 
 
-def _by_id(call: _UnnamedCall, asked: list[_Request]) -> tuple[dict[str, Any] | None, str]:
-    """The arguments of the one request with the call's id, or why there are none."""
-    if not asked:
-        return (
-            None,
-            f"no model's span of the trace has its id: trace the model, or {_SDK}",
-        )
-    if len(asked) > 1:
-        return None, f"models asked for different calls under its id: {_SDK}"
-    (request,) = asked
-    if request.name != call.fn:
-        return None, f"the model asked for another tool under its id: {_SDK}"
-    if request.args is None:
-        return None, f"the arguments the model asked for are not a JSON object: {_SDK}"
-    args = _ran_with(request.args, call.raw)
-    return args, f"the model asked for other arguments than the tool ran with: {_SDK}"
+def _offered(attrs: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """The schemas of the tools a model was offered."""
+    written = [tool_schema(_json_value(v)) for k, v in attrs.items() if _OFFERED.fullmatch(k)]
+    return [tool for tool in written if tool is not None]
 
 
-def _by_value(call: _UnnamedCall, asked: list[_Request]) -> tuple[dict[str, Any] | None, str]:
-    """The object of a span without the call's id, if a model asked for that very object and
-    nothing a model asked of this tool could be the same span under other names."""
-    found = as_dict(_json_value(call.raw))
-    if found is None:
-        fix = _TOOL_NODE if call.langchain else _SDK
-        return None, f"the span has no id of the call: {fix}"
-    # A request the instrumentation would have written as this span, under its own names.
-    same = [r.args for r in asked if r.args is None or _ran_with(r.args, call.raw) is not None]
-    proved = bool(same) and all(args == found for args in same)
-    unseen = f"no model's span of the trace asked for it by name: {_TOOL_NODE}"
-    return found if proved else None, unseen
-
-
-def _ran_with(asked: dict[str, Any], raw: Any) -> dict[str, Any] | None:
-    """``raw`` under the names of ``asked``, or None when the instrumentation would not have
-    written it for them: code changed the call on its way, and kept its id."""
-    value = _json_value(raw)
-    if len(asked) == 1:
-        ((name, only),) = asked.items()
-        if isinstance(only, str):
-            return asked if raw == only else None
-        if name in ("input", "output"):
-            return {name: value} if value == only else None
-    found = as_dict(value)
-    return found if found == asked else None
-
-
-def _asked(span: dict[str, Any], attrs: dict[str, Any]) -> list[_Request]:
+def _asked(attrs: dict[str, Any]) -> list[Request]:
     """The tool calls in a model's reply. Not the ones in its input, which are history."""
     calls: dict[tuple[str, str], dict[str, Any]] = {}
     for key, value in attrs.items():
         if (match := _REQUESTED.fullmatch(key)) is not None:
             message, number, part = match.groups()
             calls.setdefault((message, number), {})[part] = value
-    try:
-        trace_id = _trace_id(span)
-    except OtlpLineError:
-        # No call can be its answer, and it is no tool call that the line would hide.
-        return []
     return [
-        _Request(
-            trace_id=trace_id,
+        Request(
             call_id=_label(call.get("id")),
-            name=_label(call.get("function.name")),
+            name=str(call.get("function.name")),
             args=as_dict(_json_value(call.get("function.arguments"))),
         )
         for call in calls.values()
     ]
+
+
+def _known_trace(span: dict[str, Any]) -> str | None:
+    """A model's span with no trace names no call's arguments, and is no call to hide."""
+    try:
+        return _trace_id(span)
+    except OtlpLineError:
+        return None
 
 
 def tool_names(request: dict[str, Any]) -> set[str]:
@@ -363,7 +295,8 @@ def _tool(span: dict[str, Any], attrs: dict[str, Any], scope: Any) -> Trace:
         **_fields(call),
         raw=attrs["input.value"],
         call_id=_label(metadata.get("lc_tool_call_id")),
-        langchain=scope == _LANGCHAIN,
+        langchain=scope == langchain_args.SCOPE,
+        is_json=attrs.get("input.mime_type") == "application/json",
     )
 
 
