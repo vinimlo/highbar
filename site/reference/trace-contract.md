@@ -204,13 +204,13 @@ Each test execution sends its id in the `X-Highbar-Test` header (and, when highb
 
 With `agent.traces.format: otlp`, the file holds OpenTelemetry spans instead: one OTLP/JSON `ExportTraceServiceRequest` per line (`resourceSpans[].scopeSpans[].spans[]`), as the Collector's `file` exporter writes it. The guide is [OpenTelemetry traces](/guides/opentelemetry). It is read by offset like this contract, and a line that is not valid JSON, or a tool or agent span that cannot be read, is an error for the test that read it, naming the line. Lines with logs or metrics and spans of other kinds are skipped.
 
-The mapping is versioned in highbar's code (`OTLP_MAPPING_VERSION`, now `0`). It follows OpenTelemetry's GenAI semantic conventions as published in Development status, which may still change, plus OpenInference's span kinds. It reads only the attributes in this table, and the span's `traceId`, start and end times and status:
+The mapping is versioned in highbar's code (`OTLP_MAPPING_VERSION`, now `1`). It follows OpenTelemetry's GenAI semantic conventions as published in Development status, which may still change, plus OpenInference's span kinds. It reads only the attributes in this table, and the span's `traceId`, start and end times and status:
 
 | Record | GenAI conventions | OpenInference |
 |---|---|---|
 | a `tool` record | a span with `gen_ai.operation.name` = `execute_tool` | `openinference.span.kind` = `TOOL` |
 | `fn` | `gen_ai.tool.name`, else the span name after `execute_tool ` | `tool.name`, else the span name |
-| `args` | `gen_ai.tool.call.arguments`, a JSON object (as text or as a map) | `input.value`, a JSON object with the arguments by name; highbar takes any JSON object there for them |
+| `args` | `gen_ai.tool.call.arguments`, a JSON object (as text or as a map) | `input.value`, a JSON object with the arguments by name; from the LangChain instrumentation, with the names a model asked for (below) |
 | `result` | `gen_ai.tool.call.result`; text that is JSON is parsed | `output.value` |
 | `error` | status `ERROR` (its message), or `error.type` | the same |
 | `started_at`, `ended_at` | `startTimeUnixNano`, `endTimeUnixNano`; unknown when missing, never 0 | the same |
@@ -221,7 +221,14 @@ The mapping is versioned in highbar's code (`OTLP_MAPPING_VERSION`, now `0`). It
 | `usage.provider` | `gen_ai.provider.name`, else `gen_ai.system` | `llm.provider` |
 | `context.test` | the span's `traceId` | the same |
 
-Each message highbar sends carries a W3C `traceparent` whose trace id is the test execution's id, so `context.test` is the test a span belongs to. A span whose trace id highbar did not send in the run (a tool run in a worker that started a new root trace) has no test context: it is an untagged record, and every test it would change is an `error`. A tool span without arguments was exported with content capture off: a `params` check on it is an `error`, and so is a `returns` check on one without a result, and an `ordered` check on a span without its times. `chat` and `LLM` spans (the `llm` record) and `RETRIEVER` spans (the `retrieval` record) are not read in version 0.
+Each message highbar sends carries a W3C `traceparent` whose trace id is the test execution's id, so `context.test` is the test a span belongs to. A span whose trace id highbar did not send in the run (a tool run in a worker that started a new root trace) has no test context: it is an untagged record, and every test it would change is an `error`. A tool span without arguments was exported with content capture off: a `params` check on it is an `error`, and so is a `returns` check on one without a result, and an `ordered` check on a span without its times. `chat` and `LLM` spans are not read as `llm` records, nor `RETRIEVER` spans as `retrieval` records, in version 1.
+
+An `input.value` that is not a JSON object is a call whose arguments are not known: a `params` check on it is an `error`, and a test that only names the tool is not affected. In a span of the scope `openinference.instrumentation.langchain`, an object may also be the value of a single argument, so highbar looks for the request in the `LLM` spans of the same trace, in `llm.output_messages.N.message.tool_calls.M.tool_call` (`id`, `function.name` and `function.arguments`):
+
+- With `lc_tool_call_id` in the tool span's `metadata`, the request is the one with that id. It must be for the same tool, have a JSON object as arguments, and agree with `input.value`.
+- Without it, an object in `input.value` is read when a request for the same tool has equal arguments, and no request for that tool could be the same `input.value` under other names.
+
+In any other case the arguments are not known. The two spans can be on different lines and in different files of a glob, and in any order, as long as both were written before the test was judged. See [LangGraph through OpenInference](/guides/opentelemetry#langgraph-through-openinference).
 
 Nothing in an OTLP file declares tools: the spec lists them in `agent.traces.tools`, which takes the place of the `tools` record. Without it, a test whose pass rests on the absence of a span (`forbid`, `function_calls: []`, `exclusive`) is an `error`. See [list the tools](/guides/opentelemetry#list-the-tools).
 

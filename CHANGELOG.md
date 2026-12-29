@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A green test can become an `error`.** With `format: otlp` and OpenInference's LangChain instrumentation, a `params` check needs the span of the model that asked for the call. An object in a tool's span may be its arguments, or the value of the only one, and nothing in that span tells which. A test with `params` on such a tool now ends in `error` when no model asked for the call (a tool your code calls), when the model's span is not in the file, and when code changed the call on its way to the tool. Tests that only name the tool, and `forbid`, do not change. Let LangGraph's `ToolNode` run the tool a model asked for, or record it with highbar's SDK.
+
+### Fixed
+
+- A test could pass on an argument the tool does not have. After `find_order(payload='{"order_id": "1042"}')` in a LangGraph agent read through OpenInference, `params: {order_id: "1042"}` passed, and a check on `payload` failed. So did an object in a single argument called `input` or `output`. The names now come from the model's span, and the first test fails and the second passes.
+- A LangGraph tool with one text argument can be tested through OpenInference. Its span holds the bare text, `1042`, and highbar refused the whole line, so every test that called the tool was an `error`, even one that only named it. With `ToolNode`, which `create_agent` uses, the argument's name comes from the model's span and `params` is checked. In a node that runs `tool.invoke(tool_call["args"])`, as in LangGraph's quickstart, `params` is checked on a tool of two or more arguments, and on one text argument it is an `error` that says why.
+- An OpenInference tool span whose `input.value` is not a JSON object no longer makes its line unreadable. The call is read, and only a `params` check on it is an `error`.
+
 ## 0.4.1
 
 Every spec that 0.4.0 loaded still loads. Some tests that passed can now fail or end in `error`: see "Upgrading from 0.4.0" below.

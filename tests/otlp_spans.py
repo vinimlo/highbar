@@ -98,13 +98,56 @@ def agent_span(
     return span(trace_id, "invoke_agent", attributes, **fields)
 
 
-def line(*spans: dict[str, Any]) -> str:
+def langchain_tool(
+    trace_id: str,
+    name: str,
+    input_value: str | None,
+    *,
+    call_id: str | None = "call_1",
+    **fields: Any,
+) -> dict[str, Any]:
+    """The `TOOL` span of `openinference-instrumentation-langchain` 0.1.94 for a call that
+    LangGraph's ToolNode ran, cut to what highbar reads. ``input_value`` is as it writes it:
+    one text argument is the bare text, one named `input` or `output` its bare value, and
+    anything else a JSON object with the names. A tool that code called has no ``call_id``."""
+    metadata: dict[str, Any] = {"langgraph_node": "tools"}
+    if call_id is not None:
+        metadata["lc_tool_call_id"] = call_id
+    attributes: dict[str, Any] = {
+        "openinference.span.kind": "TOOL",
+        "tool.name": name,
+        "metadata": json.dumps(metadata),
+    }
+    if input_value is not None:
+        attributes["input.value"] = input_value
+    return span(trace_id, name, attributes, **fields)
+
+
+def model_span(
+    trace_id: str, *calls: tuple[str, str, dict[str, Any] | str], **fields: Any
+) -> dict[str, Any]:
+    """The `LLM` span of a model that asked for ``calls``: (call id, tool, arguments)."""
+    attributes: dict[str, Any] = {"openinference.span.kind": "LLM"}
+    for n, (call_id, name, arguments) in enumerate(calls):
+        call = f"llm.output_messages.0.message.tool_calls.{n}.tool_call"
+        attributes[f"{call}.id"] = call_id
+        attributes[f"{call}.function.name"] = name
+        attributes[f"{call}.function.arguments"] = (
+            arguments if isinstance(arguments, str) else json.dumps(arguments)
+        )
+    return span(trace_id, "ChatOpenAI", attributes, **fields)
+
+
+LANGCHAIN = "openinference.instrumentation.langchain"
+
+
+def line(*spans: dict[str, Any], scope: str = "test") -> str:
     """One ExportTraceServiceRequest holding ``spans``, as one line."""
     request = {
         "resourceSpans": [
             {
                 "resource": {"attributes": [attr("service.name", "agent")]},
-                "scopeSpans": [{"scope": {"name": "test"}, "spans": list(spans)}],
+                "scopeSpans": [{"scope": {"name": scope}, "spans": list(spans)}],
             }
         ]
     }

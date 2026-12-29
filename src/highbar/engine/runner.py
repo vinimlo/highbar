@@ -24,6 +24,7 @@ from highbar.adapters.http_client import AgentResponseError, HTTPClient, InfraCa
 from highbar.adapters.subprocess_adapter import SubprocessAdapter
 from highbar.assertions.function_calls import (
     FunctionCallsAssertion,
+    unnamed_args,
     unrecorded_args,
     unrecorded_returns,
     untimed_calls,
@@ -2220,7 +2221,11 @@ class TestRunner:
         self._findings.append(_Finding(execution, Status.ERROR, message))
 
     def _unrecorded(
-        self, args: list[str], returns: list[str], untimed: list[str] | None = None
+        self,
+        args: list[str],
+        returns: list[str],
+        untimed: list[str] | None = None,
+        unnamed: list[tuple[str, str]] | None = None,
     ) -> list[str]:
         """What could not be checked on calls whose arguments or return were not recorded."""
         capture = (
@@ -2232,6 +2237,10 @@ class TestRunner:
             messages.append(
                 f"the arguments of {_quoted(args)} were not recorded, so `params` was not "
                 f"checked: {capture}"
+            )
+        for name, why in unnamed or []:
+            messages.append(
+                f"the arguments of '{name}' are not known, so `params` was not checked: {why}"
             )
         if returns:
             how = (
@@ -3667,10 +3676,13 @@ class TestRunner:
         # the times `ordered` needs, which a span may lack (review of #98, F2).
         unseen_args = unrecorded_args(traces, expect) if errors else []
         untimed = untimed_calls(traces, expect) if errors else []
-        if (unseen_returns or unseen_args or untimed) and not self._check(
+        # And for arguments a LangGraph tool's span holds without their names (LG).
+        unnamed = unnamed_args(traces, expect) if errors else []
+        if (unseen_returns or unseen_args or untimed or unnamed) and not self._check(
             traces, response, expect, assume_unrecorded=True
         ):
-            return unverified("; ".join(self._unrecorded(unseen_args, unseen_returns, untimed)))
+            unseen_parts = self._unrecorded(unseen_args, unseen_returns, untimed, unnamed)
+            return unverified("; ".join(unseen_parts))
 
         if log.proxy:
             self._use_proxy(log, execution)

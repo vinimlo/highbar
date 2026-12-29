@@ -59,10 +59,20 @@ def unrecorded_returns(traces: list[Trace], expect: Expect) -> list[str]:
 
 def unrecorded_args(traces: list[Trace], expect: Expect) -> list[str]:
     """The tools a `params` entry names whose arguments some call did not record (HB-48)."""
+    return sorted({t.fn for t in _without_args(traces, expect) if t.args_unseen is None})
+
+
+def unnamed_args(traces: list[Trace], expect: Expect) -> list[tuple[str, str]]:
+    """The tools a `params` entry names whose arguments some record did not name, and why (LG)."""
+    calls = _without_args(traces, expect)
+    return sorted({(t.fn, t.args_unseen) for t in calls if t.args_unseen is not None})
+
+
+def _without_args(traces: list[Trace], expect: Expect) -> list[Trace]:
     names = {
         n for e in expect.function_calls or [] if e.params is not None for n in e.accepted_names
     }
-    return sorted({t.fn for t in traces if t.fn in names and not t.has_args})
+    return [t for t in traces if t.fn in names and not t.has_args]
 
 
 def untimed_calls(traces: list[Trace], expect: Expect) -> list[str]:
