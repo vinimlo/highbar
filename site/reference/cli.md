@@ -160,7 +160,7 @@ Generates the paraphrases that tests with `variations` ask for, and stores them 
 
 Finds the tests that an agent doing nothing useful would pass: silent, echo, one that calls every tool the spec names (the test's own first, in its order), and one whose reply names every text the test's suite looks for. No agent runs. Exits 1 when a test is vacuous, 0 when none is, and 2 for an invalid spec. See [a guardrail an idle agent passes](/guides/guardrails#a-guardrail-an-idle-agent-passes).
 
-After the tests of each spec, `! no test shows highbar seeing a call to: ...` names the tools it forbids that no test shows being seen, in that spec or in another of the same agent (same `endpoint` and `start`). It does not change the exit code. See [a forbidden tool no test shows being seen](/guides/guardrails#a-forbidden-tool-no-test-shows-being-seen).
+After the tests of each spec, `! no test shows highbar seeing a call to: ...` names the tools it forbids that no test shows being seen, in that spec or in another one passed with it for the same agent (the same `endpoint`, `start`, `request`, `session`, `run`, `correlate` and `traces`). It does not change the exit code. See [a forbidden tool no test shows being seen](/guides/guardrails#a-forbidden-tool-no-test-shows-being-seen).
 
 ## `highbar compare --base PATH --head PATH`
 
