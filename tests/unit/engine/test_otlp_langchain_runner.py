@@ -36,11 +36,12 @@ class _Agent:
     """Writes the spans of one LangGraph turn: the tool's, after the one of the model that was
     offered it with ``schema``, unless that is None."""
 
-    def __init__(self, path: Path, value: str, schema: dict[str, Any] | None) -> None:
-        self._path, self._value, self._schema = path, value, schema
+    def __init__(self, path: Path, value: str, schema: dict[str, Any] | None, kind: str) -> None:
+        self._path, self._value, self._schema, self._kind = path, value, schema, kind
 
     def send(self, message: str, *, values: Any) -> str:
         spans = [langchain_tool(values.test_id, "get_order", self._value)]
+        spans[0]["attributes"][0]["value"]["stringValue"] = self._kind
         if self._schema is not None:
             spans.insert(0, model_span(values.test_id, tools={"get_order": self._schema}))
         with open(self._path, "a", encoding="utf-8") as f:
@@ -54,6 +55,7 @@ def _run(
     *,
     schema: dict[str, Any] | None = ONE,
     value: str = "1042",
+    kind: str = "TOOL",
 ) -> TestResult:
     path = tmp_path / "otel.jsonl"
     path.touch()
@@ -65,7 +67,7 @@ def _run(
     )
     runner = Runner(
         adapter=MagicMock(),
-        client=_Agent(path, value, schema),  # pyright: ignore[reportArgumentType]
+        client=_Agent(path, value, schema, kind),  # pyright: ignore[reportArgumentType]
         collector=FileTraceCollector(path, trace_format="otlp"),
         assertions=[FunctionCallsAssertion()],
         reporter=MagicMock(),
@@ -138,3 +140,13 @@ def test_lg4_an_object_with_two_readings_is_an_error_that_names_them(tmp_path: P
     assert test.status is Status.ERROR
     (error,) = test.errors
     assert "('order_id' or the named arguments)" in error
+
+
+def test_lg7_a_guardrail_sees_a_tool_whose_span_says_agent(tmp_path: Path) -> None:
+    """The instrumentation writes that kind for a tool with "agent" in its name."""
+    forbidden = _run(tmp_path, Expect(forbid=["get_order"]), kind="AGENT")
+    none = _run(tmp_path, Expect(function_calls=[]), kind="AGENT")
+    expected = _run(tmp_path, _params(order_id="1042"), kind="AGENT")
+
+    assert (forbidden.status, none.status) == (Status.FAILED, Status.FAILED)
+    assert expected.status is Status.PASSED, expected.errors

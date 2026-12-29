@@ -208,7 +208,7 @@ The mapping is versioned in highbar's code (`OTLP_MAPPING_VERSION`, now `1`). It
 
 | Record | GenAI conventions | OpenInference |
 |---|---|---|
-| a `tool` record | a span with `gen_ai.operation.name` = `execute_tool` | `openinference.span.kind` = `TOOL` |
+| a `tool` record | a span with `gen_ai.operation.name` = `execute_tool` | `openinference.span.kind` = `TOOL`; from the LangChain instrumentation, `AGENT` with a `tool.name` too |
 | `fn` | `gen_ai.tool.name`, else the span name after `execute_tool ` | `tool.name`, else the span name |
 | `args` | `gen_ai.tool.call.arguments`, a JSON object (as text or as a map) | `input.value`, a JSON object with the arguments by name; from the LangChain instrumentation, by the tool's schema (below) |
 | `result` | `gen_ai.tool.call.result`; text that is JSON is parsed | `output.value` |

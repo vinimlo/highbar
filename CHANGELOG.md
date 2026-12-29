@@ -10,7 +10,15 @@
 
 - A test could pass on an argument the tool does not have. After `find_order(payload='{"order_id": "1042"}')` in a LangGraph agent read through OpenInference, `params: {order_id: "1042"}` passed, and a check on `payload` failed. So did an object in a single argument called `input` or `output`. The names now come from the tool's schema, in the span of the model that was offered it: the first test fails and the second passes.
 - A LangGraph tool with one text argument can be tested through OpenInference. Its span holds the bare text, `1042`, and highbar refused the whole line, so every test that called the tool was an `error`, even one that only named it. The tool's schema now gives the argument's name, with `ToolNode`, `create_agent` or a node of your own. When two arguments could hold the text, a `params` check is an `error` that names both.
+- A call to a LangGraph tool with "agent" in its name, such as `transfer_to_agent`, is seen. OpenInference's LangChain instrumentation gives its span the kind `AGENT`, and highbar read it as a turn: `forbid: [transfer_to_agent]` and `function_calls: []` passed with the tool called, with a warning that no span of it was in the file, and a test that expected the call failed.
 - An OpenInference tool span whose `input.value` is not a JSON object no longer makes its line unreadable. The call is read, and only a `params` check on it is an `error`.
+
+### Upgrading from 0.4.1
+
+Both of these are for `format: otlp` with OpenInference's LangChain instrumentation:
+
+- A green guardrail can turn red. A tool with "agent" in its name is now seen when it is called, so a `forbid`, a `function_calls: []` or an `exclusive` that passed on a call it could not see now fails.
+- A green `params` check can end in `error`, when highbar cannot tell the arguments' names (see "Changed"). Trace the model that is offered the tool, or record the tool with highbar's SDK.
 
 ## 0.4.1
 

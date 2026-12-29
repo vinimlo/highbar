@@ -94,7 +94,7 @@ def add_otlp(window: Window, request: dict[str, Any], models: Models) -> None:
         if span is None:
             raise OtlpLineError("a span must be a JSON object")
         attrs = _attributes(span.get("attributes"))
-        kind = _kind(attrs)
+        kind = _kind(attrs, scope)
         if kind == "tool":
             tools.append(_tool(span, attrs, scope))
         elif kind == "turn":
@@ -185,7 +185,7 @@ def tool_names(request: dict[str, Any]) -> set[str]:
         spans = _spans(request)
     except OtlpLineError:
         return names
-    for raw_span, _ in spans:
+    for raw_span, scope in spans:
         span = as_dict(raw_span)
         if span is None:
             continue
@@ -193,7 +193,7 @@ def tool_names(request: dict[str, Any]) -> set[str]:
             attrs = _attributes(span.get("attributes"))
         except OtlpLineError:
             continue
-        if _kind(attrs) == "tool" and (name := _tool_name(span, attrs)) is not None:
+        if _kind(attrs, scope) == "tool" and (name := _tool_name(span, attrs)) is not None:
             names.add(name)
     return names
 
@@ -222,7 +222,7 @@ def _spans(request: dict[str, Any]) -> list[tuple[Any, Any]]:
     return spans
 
 
-def _kind(attrs: dict[str, Any]) -> str | None:
+def _kind(attrs: dict[str, Any], scope: Any) -> str | None:
     operation = attrs.get("gen_ai.operation.name")
     if operation == "execute_tool":
         return "tool"
@@ -234,6 +234,10 @@ def _kind(attrs: dict[str, Any]) -> str | None:
     if span_kind == "TOOL":
         return "tool"
     if span_kind == "AGENT":
+        # LangChain's instrumentation writes AGENT for any run with "agent" in its name, and
+        # `tool.name` for a tool's run only: `transfer_to_agent` is a call.
+        if scope == langchain_args.SCOPE and attrs.get("tool.name") is not None:
+            return "tool"
         return "turn"
     if span_kind == "LLM":
         return "model"
