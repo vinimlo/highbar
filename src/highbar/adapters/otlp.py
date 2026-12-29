@@ -198,13 +198,11 @@ def _by_value(call: _UnnamedCall, asked: list[_Request]) -> tuple[dict[str, Any]
     if found is None:
         fix = _TOOL_NODE if call.langchain else _SDK
         return None, f"the span has no id of the call: {fix}"
-    proved = any(r.args == found for r in asked)
-    doubted = any(
-        r.args is None or (r.args != found and _ran_with(r.args, call.raw) is not None)
-        for r in asked
-    )
+    # A request the instrumentation would have written as this span, under its own names.
+    same = [r.args for r in asked if r.args is None or _ran_with(r.args, call.raw) is not None]
+    proved = bool(same) and all(args == found for args in same)
     unseen = f"no model's span of the trace asked for it by name: {_TOOL_NODE}"
-    return found if proved and not doubted else None, unseen
+    return found if proved else None, unseen
 
 
 def _ran_with(asked: dict[str, Any], raw: Any) -> dict[str, Any] | None:

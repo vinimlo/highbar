@@ -226,7 +226,7 @@ Each message highbar sends carries a W3C `traceparent` whose trace id is the tes
 An `input.value` that is not a JSON object is a call whose arguments are not known: a `params` check on it is an `error`, and a test that only names the tool is not affected. In a span of the scope `openinference.instrumentation.langchain`, an object may also be the value of a single argument, so highbar looks for the request in the `LLM` spans of the same trace, in `llm.output_messages.N.message.tool_calls.M.tool_call` (`id`, `function.name` and `function.arguments`):
 
 - With `lc_tool_call_id` in the tool span's `metadata`, the request is the one with that id. It must be for the same tool, have a JSON object as arguments, and agree with `input.value`.
-- Without it, an object in `input.value` is read when a request for the same tool has equal arguments, and no request for that tool could be the same `input.value` under other names.
+- Without it, an object in `input.value` is read when a request for the same tool has equal arguments, which the instrumentation would write as that object, and no request for that tool could be the same `input.value` under other names.
 
 In any other case the arguments are not known. The two spans can be on different lines and in different files of a glob, and in any order, as long as both were written before the test was judged. See [LangGraph through OpenInference](/guides/opentelemetry#langgraph-through-openinference).
 

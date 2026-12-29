@@ -429,6 +429,17 @@ def test_lg4_without_the_id_an_object_that_is_not_proved_is_not_seen(
     _unseen(_without_id(tmp_path, *asked, value=json.dumps(LATE)), "no model's span")
 
 
+@pytest.mark.parametrize("args", [ORDER, {"input": ORDER}])
+def test_lg4_a_request_the_instrumentation_writes_bare_does_not_prove_an_object(
+    tmp_path: Path, args: dict[str, Any]
+) -> None:
+    """One text argument is written bare, so an object equal to the request is something else:
+    a node that ran `cancel(payload=json.dumps(call["args"]))`."""
+    asked = ("call_1", "cancel_order", args)
+
+    _unseen(_without_id(tmp_path, asked, value=json.dumps(args)), "no model's span")
+
+
 def test_lg4_without_the_id_what_another_trace_asked_for_proves_nothing(tmp_path: Path) -> None:
     tool = _only(
         tmp_path / "o.jsonl",
