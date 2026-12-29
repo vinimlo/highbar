@@ -137,7 +137,10 @@ def read_arguments(
             return None, f"more than one call would leave what its span holds ({options}): {_SDK}"
         (args,) = named
     if any(not _same(a, args) and (failed or _runs(a, schemas)) for a in alike):
-        return None, f"a model asked for arguments the tool does not declare: {_SDK}"
+        return (
+            None,
+            f"a model asked for arguments that do not fit the ones the tool declares: {_SDK}",
+        )
     if failed and not alike:
         return None, (
             "the call failed, maybe for its arguments, and no model asked for the ones the "

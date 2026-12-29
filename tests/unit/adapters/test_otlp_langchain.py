@@ -250,6 +250,31 @@ def test_lg3_a_text_no_argument_can_hold_is_not_seen(
 
 
 @pytest.mark.parametrize(
+    ("rules", "value"),
+    [
+        ({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "a"),
+        ({"allOf": [{"type": "integer"}, {}]}, "a"),
+        ({"type": ["integer", "null"]}, "a"),
+        ({"type": "integer"}, True),
+        ({"type": "integer"}, 1.5),
+        ({"type": "boolean"}, 1),
+    ],
+)
+def test_lg3_an_object_with_a_type_the_tool_does_not_take_is_not_seen(
+    tmp_path: Path, rules: dict[str, Any], value: Any
+) -> None:
+    schema = declares("n", "to", n=rules, to="string")
+
+    _unseen(_read(tmp_path, schema, json.dumps({"n": value, "to": "x"})), "does not fit")
+
+
+def test_lg3_a_request_for_names_the_tool_does_not_have_settles_nothing(tmp_path: Path) -> None:
+    asked = {"x": 1, "y": 2}
+
+    _unseen(_read(tmp_path, CUSTOMER, json.dumps(asked), asked), "'email' or 'order_id'")
+
+
+@pytest.mark.parametrize(
     "spans",
     [
         [model_span(OTHER, tools={"act": ONE})],
@@ -297,7 +322,7 @@ def test_lg3_a_call_that_does_not_fit_the_schema_and_still_ran_is_not_seen(
 ) -> None:
     for call_id in ("call_1", None):
         tool = _read(tmp_path, schema, value, asked, call_id=call_id)
-        _unseen(tool, "a model asked for arguments the tool does not declare")
+        _unseen(tool, "a model asked for arguments that do not fit")
 
 
 def test_lg3_a_failed_call_may_have_failed_for_its_names(tmp_path: Path) -> None:
@@ -309,10 +334,10 @@ def test_lg3_a_failed_call_may_have_failed_for_its_names(tmp_path: Path) -> None
     down = _read(tmp_path, ONE, "1042", ORDER, status=failed)
     retried = _read(tmp_path, ONE, "1042", {"id": "1042"}, ORDER, status=failed, call_id=None)
 
-    _unseen(refused, "asked for arguments the tool does not declare")
+    _unseen(refused, "asked for arguments that do not fit")
     _unseen(by_code, "the call failed")
     assert down.args == ORDER
-    _unseen(retried, "asked for arguments the tool does not declare")
+    _unseen(retried, "asked for arguments that do not fit")
 
 
 def test_lg3_a_redacted_value_is_not_the_arguments(tmp_path: Path) -> None:
@@ -358,6 +383,13 @@ def test_lg4_a_value_with_one_reading_is_read_by_the_schema(
 
     assert tool.has_args
     assert json.dumps(tool.args) == json.dumps(args)
+
+
+def test_lg4_an_object_with_the_arguments_own_name_is_still_its_text(tmp_path: Path) -> None:
+    """The instrumentation writes `act(order_id="1042")` bare, and never as this object."""
+    value = json.dumps(ORDER)
+
+    assert _read(tmp_path, ONE, value).args == {"order_id": value}
 
 
 @pytest.mark.parametrize("call_id", ["call_1", None])
