@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `highbar vacuum` names the forbidden tools that no test shows highbar seeing. An agent that calls a tool without recording it is never caught, so `forbid: [refund]` stayed green and nothing in the specs could tell. After the tests of each spec, `! no test shows highbar seeing a call to: refund` lists them. A test that expects the call settles it, and so does a negative control that checks only that `forbid`, in any spec of the same agent. The exit code does not change.
+
 ## 0.4.1
 
 Every spec that 0.4.0 loaded still loads. Some tests that passed can now fail or end in `error`: see "Upgrading from 0.4.0" below.

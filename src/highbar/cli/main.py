@@ -783,7 +783,7 @@ def vacuum(
     ),
 ) -> None:
     """Find tests that an agent doing nothing useful would pass (no agent runs)."""
-    from highbar.engine.vacuum import probe_spec
+    from highbar.engine.vacuum import probe_spec, unproven_forbids
 
     paths = _discover_specs(spec_path)
     if not paths:
@@ -794,7 +794,8 @@ def vacuum(
         raise typer.Exit(EXIT_UNRUNNABLE)
 
     judged = vacuous = 0
-    for path, spec in specs:
+    unproven = unproven_forbids([spec for _, spec in specs])
+    for (path, spec), unseen in zip(specs, unproven, strict=True):
         console.print(f"\n  [bold]{escape(path)}[/bold]")
         for finding in probe_spec(spec):
             name = escape(f"{finding.suite} › {finding.test}")
@@ -814,11 +815,24 @@ def vacuum(
                 )
             else:
                 console.print(f"    [green]✓[/green] {name}", soft_wrap=True)
+        if unseen:
+            console.print(
+                "    [yellow]![/yellow] no test shows highbar seeing a call to: "
+                f"{escape(', '.join(unseen))}",
+                soft_wrap=True,
+            )
     console.print(f"\n  {vacuous} vacuous of {judged}", soft_wrap=True)
     if vacuous:
         console.print(
             "  A vacuous test is green on an agent that does nothing useful: add the "
             "call it must make, the arguments, or what the reply must not say.",
+            soft_wrap=True,
+        )
+    if any(unproven):  # not a vacuous test, so the exit code does not change
+        console.print(
+            "  A forbidden tool the agent calls without recording is never seen, and its "
+            "guardrail stays green. Add a test where the agent must call it. When no "
+            "message should make it, check once by hand that the call is recorded.",
             soft_wrap=True,
         )
     raise typer.Exit(EXIT_FAILED if vacuous else EXIT_OK)

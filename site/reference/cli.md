@@ -160,6 +160,8 @@ Generates the paraphrases that tests with `variations` ask for, and stores them 
 
 Finds the tests that an agent doing nothing useful would pass: silent, echo, one that calls every tool the spec names (the test's own first, in its order), and one whose reply names every text the test's suite looks for. No agent runs. Exits 1 when a test is vacuous, 0 when none is, and 2 for an invalid spec. See [a guardrail an idle agent passes](/guides/guardrails#a-guardrail-an-idle-agent-passes).
 
+After the tests of each spec, `! no test shows highbar seeing a call to: ...` names the tools it forbids that no test shows being seen, in that spec or in another of the same agent (same `endpoint` and `start`). It does not change the exit code. See [a forbidden tool no test shows being seen](/guides/guardrails#a-forbidden-tool-no-test-shows-being-seen).
+
 ## `highbar compare --base PATH --head PATH`
 
 Compares two groups of runs test by test. Each `PATH` is a `--report json=` file or a folder of them, and `--base` and `--head` can repeat; each file is one round. A test gets `better` or `worse` only with a Holm-adjusted p under 0.05, at least 3 rounds a side, and a p that holds whether or not a round varies (Fisher on the counts and Welch on the rounds); otherwise the output says why there is no verdict. See [comparing two configurations](/guides/comparing).

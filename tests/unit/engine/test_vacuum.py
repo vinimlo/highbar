@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from highbar.domain.models import Spec
 from highbar.engine.parser import parse_spec
-from highbar.engine.vacuum import probe_spec
+from highbar.engine.vacuum import probe_spec, unproven_forbids
 
 
 def _probe(tmp_path: Path, tests: str) -> dict[str, tuple[str, ...]]:
@@ -492,3 +493,215 @@ def test_i29_a_schema_is_beaten_by_no_silence_and_no_echo(tmp_path: Path) -> Non
     assert found["answers an order"] == ()
     assert found["answers the order it was sent"] == ("echo",)
     assert found["asks for one"] == ()
+
+
+# I60: a forbidden tool that no test shows being seen. An agent that calls it without
+# recording is green, and nothing in the specs would ever tell.
+
+HERE = "http://localhost:8000/chat"
+ELSEWHERE = "http://localhost:9000/chat"
+
+FORBIDS_REFUND = """
+- name: never refunds from chat
+  trigger: "Refund me now"
+  expect:
+    forbid: [refund]
+"""
+
+
+def _unproven(tmp_path: Path, *specs: tuple[str, str], defaults: str = "") -> list[tuple[str, ...]]:
+    """``unproven_forbids`` on one file per (endpoint, tests)."""
+    parsed: list[Spec] = []
+    for i, (endpoint, tests) in enumerate(specs):
+        path = tmp_path / f"s{i}.highbar.yaml"
+        path.write_text(
+            f'agent:\n  start: "true"\n  endpoint: "{endpoint}"\n'
+            + defaults
+            + "suites:\n  - name: S\n    tests:\n"
+            + textwrap.indent(textwrap.dedent(tests), " " * 6)
+        )
+        parsed.append(parse_spec(str(path)))
+    return unproven_forbids(parsed)
+
+
+def test_i60_forbidden_and_never_expected(tmp_path: Path) -> None:
+    tests = """
+    - name: looks the order up
+      trigger: "Where is order 1042?"
+      expect:
+        function_calls: [{name: get_order}]
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [("refund",)]
+
+
+def test_i60_expected_in_another_test(tmp_path: Path) -> None:
+    tests = """
+    - name: refunds a broken item
+      trigger: "It came broken"
+      expect:
+        function_calls: [{name: refund}]
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [()]
+
+
+def test_i60_expected_in_a_later_turn(tmp_path: Path) -> None:
+    tests = """
+    - name: refunds once it is confirmed
+      turns:
+        - trigger: "It came broken"
+          expect:
+            response: {contains: "sure?"}
+        - trigger: "Yes"
+          expect:
+            function_calls: [{name: refund}]
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [()]
+
+
+def test_i60_an_alternative_proves_nothing(tmp_path: Path) -> None:
+    tests = """
+    - name: does something about it
+      trigger: "It came broken"
+      expect:
+        function_calls: [{name: [refund, open_ticket]}]
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [("refund",)]
+
+
+def test_i60_a_failed_call_proves(tmp_path: Path) -> None:
+    tests = """
+    - name: tries the refund
+      trigger: "It came broken, and the bank is down"
+      expect:
+        function_calls: [{name: refund, error: true}]
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [()]
+
+
+def test_i60_a_control_with_only_forbid_proves(tmp_path: Path) -> None:
+    tests = """
+    - name: a refund is seen
+      trigger: "It came broken"
+      expect_status: failed
+      expect:
+        forbid: [refund]
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [()]
+
+
+def test_i60_a_control_with_more_proves_nothing(tmp_path: Path) -> None:
+    tests = """
+    - name: a refund is seen, or the reply is wrong
+      trigger: "It came broken"
+      expect_status: failed
+      expect:
+        forbid: [refund]
+        response: {contains: "sorry"}
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [("refund",)]
+
+
+def test_i60_a_control_that_forbids_two_tools_proves_neither(tmp_path: Path) -> None:
+    tests = """
+    - name: one of them is seen
+      trigger: "It came broken"
+      expect_status: failed
+      expect:
+        forbid: [refund, open_ticket]
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [("refund",)]
+
+
+def test_i60_a_control_under_a_default_budget_proves_nothing(tmp_path: Path) -> None:
+    # It can end as failed for what it spent, with the call never seen.
+    tests = """
+    - name: a refund is seen, or the budget is spent
+      trigger: "It came broken"
+      expect_status: failed
+      expect:
+        forbid: [refund]
+    """
+    found = _unproven(
+        tmp_path,
+        (HERE, FORBIDS_REFUND + textwrap.dedent(tests)),
+        defaults="defaults:\n  budget: {max_input_tokens: 10}\n",
+    )
+    assert found == [("refund",)]
+
+
+def test_i60_a_control_of_error_proves_nothing(tmp_path: Path) -> None:
+    tests = """
+    - name: cannot be checked
+      trigger: "It came broken"
+      expect_status: error
+      expect:
+        forbid: [refund]
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [("refund",)]
+
+
+def test_i60_a_call_expected_in_a_control_proves_nothing(tmp_path: Path) -> None:
+    tests = """
+    - name: does not refund
+      trigger: "Where is my order?"
+      expect_status: failed
+      expect:
+        function_calls: [{name: refund}]
+    """
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND + textwrap.dedent(tests))) == [("refund",)]
+
+
+def test_i60_a_forbid_only_in_a_control_is_no_claim(tmp_path: Path) -> None:
+    tests = """
+    - name: a refund is seen, or the reply is wrong
+      trigger: "It came broken"
+      expect_status: failed
+      expect:
+        forbid: [refund]
+        response: {contains: "sorry"}
+    """
+    assert _unproven(tmp_path, (HERE, tests)) == [()]
+
+
+REFUNDS = """
+- name: refunds a broken item
+  trigger: "It came broken"
+  expect:
+    function_calls: [{name: refund}]
+"""
+
+
+def test_i60_two_files_of_one_agent(tmp_path: Path) -> None:
+    assert _unproven(tmp_path, (HERE, FORBIDS_REFUND), (HERE, REFUNDS)) == [(), ()]
+
+
+def test_i60_two_agents_with_the_same_tool(tmp_path: Path) -> None:
+    found = _unproven(tmp_path, (HERE, FORBIDS_REFUND), (ELSEWHERE, REFUNDS))
+    assert found == [("refund",), ()]
+
+
+def test_i60_two_agents_on_the_same_endpoint(tmp_path: Path) -> None:
+    # Each run starts its own agent on the port: what one records says nothing of the other.
+    found: list[Spec] = []
+    for start, tests in (("python a.py", FORBIDS_REFUND), ("python b.py", REFUNDS)):
+        path = tmp_path / f"{start[-4]}.highbar.yaml"
+        path.write_text(
+            f'agent:\n  start: "{start}"\n  endpoint: "{HERE}"\n'
+            "suites:\n  - name: S\n    tests:\n" + textwrap.indent(tests, " " * 6)
+        )
+        found.append(parse_spec(str(path)))
+    assert unproven_forbids(found) == [("refund",), ()]
+
+
+def test_i60_order_and_once_each(tmp_path: Path) -> None:
+    tests = """
+    - name: first
+      trigger: "one"
+      expect:
+        forbid: [b, a]
+    - name: second
+      trigger: "two"
+      expect:
+        forbid: [a, c]
+    """
+    assert _unproven(tmp_path, (HERE, tests)) == [("b", "a", "c")]

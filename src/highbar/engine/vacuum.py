@@ -12,12 +12,12 @@ free, and it needs neither the spec's agent nor its sessions.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from highbar.assertions.function_calls import FunctionCallsAssertion
 from highbar.assertions.response import ResponseAssertion, no_text_to_check
-from highbar.domain.models import Expect, Spec, Test, Trace, Turn
+from highbar.domain.models import Expect, Spec, Status, Test, Trace, Turn
 
 # Response matchers whose text operand a reply could hold word for word.
 _POSITIVE_TEXT = ("contains", "icontains")
@@ -67,6 +67,57 @@ def probe_spec(spec: Spec) -> list[Finding]:
             )
             findings.append(Finding(suite.name, test.plain_name, passes_on, not_judged))
     return findings
+
+
+def unproven_forbids(specs: Sequence[Spec]) -> list[tuple[str, ...]]:
+    """For each spec, the tools it forbids that no test shows highbar seeing (I60).
+
+    A tool the agent calls without recording is never seen, so its guardrail is green
+    whatever the agent does. A test that can only end as it must when the call was seen
+    rules that out, in any spec of the same agent: the same endpoint and start command.
+    """
+    seen: dict[tuple[str, str | None], set[str]] = {}
+    for spec in specs:
+        seen.setdefault(_agent(spec), set()).update(_tools_shown(spec))
+    unproven: list[tuple[str, ...]] = []
+    for spec in specs:
+        # A `forbid` in a control says what the control does, not what the agent must not.
+        forbidden = dict.fromkeys(
+            name
+            for test in _tests(spec)
+            if test.expect_status is None
+            for turn in _turns(test)
+            for name in turn.expect.forbid
+        )
+        unproven.append(tuple(name for name in forbidden if name not in seen[_agent(spec)]))
+    return unproven
+
+
+def _agent(spec: Spec) -> tuple[str, str | None]:
+    return spec.agent.endpoint, spec.agent.start
+
+
+def _tools_shown(spec: Spec) -> Iterator[str]:
+    """The tools whose calls some test of the spec needs highbar to see."""
+    for test in _tests(spec):
+        expects = [turn.expect for turn in _turns(test)]
+        if test.expect_status is None:
+            for expect in expects:
+                for call in expect.function_calls or []:
+                    # With alternatives, the test is green on any one of them.
+                    if len(call.accepted_names) == 1:
+                        yield call.accepted_names[0]
+        elif test.expect_status is Status.FAILED and spec.default_budget is None:
+            # Only a control that nothing else can fail: not a reply, not a budget.
+            checks = [e for e in (*expects, test.expect) if e is not None and e != Expect()]
+            forbidden = checks[0].forbid if checks else ()
+            if len(forbidden) == 1 and all(e == Expect(forbid=forbidden) for e in checks):
+                yield forbidden[0]
+
+
+def _tests(spec: Spec) -> Iterator[Test]:
+    for suite in spec.suites:
+        yield from suite.tests
 
 
 def _agents(tools: tuple[str, ...], every_text: list[str], test: Test) -> dict[str, TrivialAgent]:

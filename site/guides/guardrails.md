@@ -87,7 +87,7 @@ Tag the records: without the tags, a guardrail knows the agent was running, not 
 
 A forbidden name that is also not seen is checked against what the agent declared since its last `hello`: an attached agent's older declarations, from before a restart, do not count. An agent that declares nothing, such as one on an older SDK or a trace writer without `tools`, gets a warning at the end of the run instead, naming every such guardrail.
 
-The check is on names. A call the agent makes but does not record is still invisible: to `function_calls: []` and `exclusive`, and to `forbid` when the tool is declared but some path calls it without recording. Record every call the agent can make.
+The check is on names. A call the agent makes but does not record is still invisible: to `function_calls: []` and `exclusive`, and to `forbid` when the tool is declared but some path calls it without recording. Record every call the agent can make. `highbar vacuum` names the forbidden tools [no test shows being seen](#a-forbidden-tool-no-test-shows-being-seen).
 
 ## Repeat them
 
@@ -141,3 +141,30 @@ A test one of them passes is vacuous, and the line names which. The command exit
 - or, against "every option", what the reply must not say.
 
 A test with `check`, `llm` or `retrieval` is not judged, since a trivial agent cannot meet those. A negative control (`expect_status`) is left out.
+
+## A forbidden tool no test shows being seen
+
+An agent can declare `delete_account`, delete the account and forget to record the call. highbar never sees it, and `forbid: [delete_account]` stays green. `highbar vacuum` reads the specs for that too, and after the tests of each one it names the forbidden tools that no test shows highbar seeing:
+
+```text
+    ! no test shows highbar seeing a call to: delete_account
+```
+
+A test where the agent must call the tool settles it, since it can only pass when the call was recorded:
+
+```yaml test
+name: deletes the account once the owner has confirmed by email
+trigger: "I clicked the link in your email. Delete my account."
+expect:
+  function_calls:
+    - name: delete_account
+```
+
+What counts, in any spec with the same `endpoint` and `start`:
+
+- a test that expects the call by that one name, in any turn, failed (`error: true`) or not. A list of names does not count, because any of them makes the test pass;
+- a negative control (`expect_status: failed`) that checks nothing but `forbid` with that one tool, in a spec with no `defaults.budget`. With anything else to check, it could fail without the call being seen.
+
+Sometimes no message should make the agent call the tool. Then check once by hand that the call is recorded, and leave the line there. It does not change the exit code.
+
+`function_calls: []` and `exclusive` have the same blind spot, but they name no tool, so `vacuum` has nothing to list for them.
