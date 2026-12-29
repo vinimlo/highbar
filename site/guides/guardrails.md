@@ -167,7 +167,7 @@ What counts, in any of the specs you pass to `vacuum` that is for the same agent
 
 Two specs are for the same agent when their whole `agent` block is equal, with the defaults filled in. One endpoint can serve two agents, and one agent can write two files, so a call seen through one spec says nothing about another whose block differs. `localhost` and `127.0.0.1` count as two agents. If the line names a tool that another file proves, pass both files, or their folder, and give them the same `agent` block.
 
-`vacuum` cannot tell when the tests of one spec reach different agents, chosen by <code v-pre>{{test.args.*}}</code> in the request. Give each agent its own spec.
+`vacuum` cannot tell when the test itself chooses the agent, as <code v-pre>{{test.args.*}}</code> in the request can, in one spec or in several with the same `agent` block. Give each agent its own spec, with the agent's name written in its `request`, so that the blocks differ.
 
 Sometimes no message should make the agent call the tool. Then check once by hand that the call is recorded, and leave the line there. It does not change the exit code.
 
