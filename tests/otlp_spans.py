@@ -141,7 +141,10 @@ def model_span(
 ) -> dict[str, Any]:
     """The `LLM` span of a model that was offered ``tools`` and asked for ``calls``: (call id,
     tool, arguments). A mapping of tools is written as `langchain-openai` writes them."""
-    attributes: dict[str, Any] = {"openinference.span.kind": "LLM"}
+    attributes: dict[str, Any] = {
+        "openinference.span.kind": "LLM",
+        "llm.output_messages.0.message.role": "assistant",
+    }
     if isinstance(tools, dict):
         tools = [
             {"type": "function", "function": {"name": name, "parameters": schema}}
@@ -153,9 +156,10 @@ def model_span(
         call = f"llm.output_messages.0.message.tool_calls.{n}.tool_call"
         attributes[f"{call}.id"] = call_id
         attributes[f"{call}.function.name"] = name
-        attributes[f"{call}.function.arguments"] = (
-            arguments if isinstance(arguments, str) else json.dumps(arguments)
-        )
+        if arguments != {}:  # it writes no arguments for a call without any
+            attributes[f"{call}.function.arguments"] = (
+                arguments if isinstance(arguments, str) else json.dumps(arguments)
+            )
     return span(trace_id, "ChatOpenAI", attributes, **fields)
 
 

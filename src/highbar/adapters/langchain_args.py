@@ -12,10 +12,13 @@ declared ones. LangChain makes ``"5"`` a 5 for a number, and the span holds the 
 a call is a reading that leaves the others in doubt, and is never read itself. The values are
 always those of the tool's span: code between the model and the tool can change both.
 
-What the models asked for is used for two things. An object that is also a possible text of
-one argument is the named arguments when a model asked for exactly them. And a request that
-does not fit the schema, but that LangChain runs anyway (it drops a name the tool does not
-declare) or that failed, leaves the call unknown: its span would be the same.
+What a model asked for puts a reading in doubt, and never makes one. The schema alone does
+not prove what ran: LangChain checks nothing of a call to a tool whose schema is a raw JSON
+Schema, as an MCP tool's, and drops a name that another tool does not declare. So a request
+for other arguments that would leave the same span leaves the call unknown, and so does a
+request that cannot be read. A value without names is read only when a model asked for it
+under the schema's name, and an object that could also be the text of one argument is the
+named arguments only when a model asked for exactly them.
 """
 
 from __future__ import annotations
@@ -43,7 +46,8 @@ _DEEPEST = 20
 
 @dataclass(frozen=True)
 class Request:
-    """A tool call a model asked for. ``args`` is None when they are not a JSON object."""
+    """A tool call a model asked for. ``args`` is None when the span does not say them: they
+    are no JSON object, or, with no ``call_id`` either, the model's whole reply is hidden."""
 
     call_id: str | None
     name: str
@@ -83,13 +87,14 @@ class Models:
         return offered.schemas.get(tool, []) if offered is not None else []
 
     def requests(self, trace_id: str, tool: str, call_id: str | None) -> list[Request]:
-        """The requests the call may answer: the ones with its id, or without one, all."""
+        """The requests the call may answer: the ones with its id, or without one, all. With
+        an id that no request has, the ones that are hidden."""
         offered = self._traces.get(trace_id)
-        return [
-            r
-            for r in (offered.requests if offered is not None else [])
-            if r.name == tool and (call_id is None or r.call_id == call_id)
-        ]
+        requests = [r for r in offered.requests if r.name == tool] if offered is not None else []
+        if call_id is None:
+            return requests
+        hidden = [r for r in requests if r.call_id is None and r.args is None]
+        return [r for r in requests if r.call_id == call_id] or hidden
 
 
 def tool_schema(written: Any) -> tuple[str, dict[str, Any]] | None:
@@ -142,15 +147,26 @@ def read_arguments(
             options = _options(readings, value)
             return None, f"more than one call would leave what its span holds ({options}): {_SDK}"
         (args,) = named
-    if any(not _same(a, args) and (failed or _runs(a, schemas)) for a in alike):
-        return (
-            None,
-            f"a model asked for arguments that do not fit the ones the tool declares: {_SDK}",
+    for other in alike:
+        if not _same(other, args):
+            return None, (
+                f"a model asked for other arguments ({_names(other)}) than the tool's schema "
+                f"says ({_names(args)}), and both would leave what its span holds: {_SDK}"
+            )
+    if any(r.args is None for r in asked):
+        return None, (
+            "what a model asked for cannot be read in its span, so nothing says that the tool "
+            f"got the arguments it declares: turn hide_outputs off, or {_SDK}"
         )
     if failed and not alike:
         return None, (
             "the call failed, maybe for its arguments, and no model asked for the ones the "
             f"tool declares: {_SDK}"
+        )
+    if not alike and not _same(args, value):
+        return None, (
+            f"its span names no argument, and no model asked for this value: {_SDK} where your "
+            "code calls it or changes the call"
         )
     return args, None
 
@@ -205,11 +221,6 @@ def _required(schema: dict[str, Any]) -> set[str]:
         for name in as_list(schema.get("required")) or []
         if isinstance(name, str) and "default" not in (as_dict(names.get(name)) or {})
     }
-
-
-def _runs(args: dict[str, Any], schemas: list[dict[str, Any]]) -> bool:
-    """Whether LangChain could run the tool with ``args``, which do not fit its schema."""
-    return any(_required(schema) <= args.keys() for schema in schemas)
 
 
 def _allows(schema: Any, value: Any, root: dict[str, Any], converted: bool, depth: int = 0) -> bool:
@@ -274,6 +285,10 @@ def _becomes(value: Any, name: str) -> bool:
         long = math.isinf(number) and any(c.isdigit() for c in value)
         return name == "number" or number.is_integer() or long
     return isinstance(value, bool)
+
+
+def _names(args: dict[str, Any]) -> str:
+    return ", ".join(f"'{name}'" for name in args)
 
 
 def _distinct(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:

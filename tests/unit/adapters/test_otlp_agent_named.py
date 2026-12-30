@@ -28,7 +28,11 @@ def _agent_named(value: str = "billing") -> dict[str, Any]:
 
 def test_lg7_a_tool_with_agent_in_its_name_is_a_call_and_not_a_turn(tmp_path: Path) -> None:
     path = tmp_path / "o.jsonl"
-    offered = model_span(TRACE, tools={"transfer_to_agent": declares("team", team="string")})
+    offered = model_span(
+        TRACE,
+        ("call_1", "transfer_to_agent", {"team": "billing"}),
+        tools={"transfer_to_agent": declares("team", team="string")},
+    )
     path.write_text(_lines(offered, _agent_named()), encoding="utf-8")
     collector = FileTraceCollector(path, trace_format="otlp")
 

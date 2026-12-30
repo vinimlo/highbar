@@ -60,6 +60,7 @@ _TRACE_ID = re.compile(r"^[0-9a-fA-F]{32}$")
 _NO_TRACE = "0" * 32
 
 _OFFERED = re.compile(r"llm\.tools\.\d+\.tool\.json_schema")
+_REPLY = "llm.output_messages."
 _REQUESTED = re.compile(
     r"llm\.output_messages\.(\d+)\.message\.tool_calls\.(\d+)"
     r"\.tool_call\.(id|function\.name|function\.arguments)"
@@ -103,7 +104,11 @@ def add_otlp(window: Window, request: dict[str, Any], models: Models) -> None:
         # A model with "agent" in its name has the span kind of an agent (see ``_kind``).
         names = kind == "model" or (kind == "turn" and scope == langchain_args.SCOPE)
         if names and (trace_id := _known_trace(span)) is not None:
-            said.append((trace_id, _offered(attrs), _asked(attrs)))
+            schemas = _offered(attrs)
+            requests = _asked(attrs)
+            if _error(span, attrs) is None and not any(k.startswith(_REPLY) for k in attrs):
+                requests = [Request(call_id=None, name=name, args=None) for name, _ in schemas]
+            said.append((trace_id, schemas, requests))
     window.tools.extend(tools)
     window.turns.extend(turns)
     for trace_id, schemas, requests in said:
@@ -163,7 +168,8 @@ def _asked(attrs: dict[str, Any]) -> list[Request]:
         Request(
             call_id=_label(call.get("id")),
             name=str(call.get("function.name")),
-            args=as_dict(_json_value(call.get("function.arguments"))),
+            # A call without arguments has no such attribute.
+            args=as_dict(_json_value(call.get("function.arguments", {}))),
         )
         for call in calls.values()
     ]

@@ -77,11 +77,11 @@ A span with status `ERROR`, or with an `error.type`, is a failed call: it does n
 
 Tested with `openinference-instrumentation-langchain` 0.1.94 and LangGraph 1.3.6.
 
-The tool's span does not always name the arguments. A single text argument is the bare text, `1042`, and a single argument called `input` or `output` is its bare value. An object may be the arguments, or a text that holds JSON. So highbar takes the names from the tool's schema, which the span of a model that was offered the tool carries (`bind_tools`, or `create_agent`), and the values from the tool's span, which is what ran:
+The tool's span does not always name the arguments. A single text argument is the bare text, `1042`, and a single argument called `input` or `output` is its bare value. An object may be the arguments, or a text that holds JSON. So highbar takes the names from the tool's schema, which the span of a model that was offered the tool carries (`bind_tools`, or `create_agent`), and the values from the tool's span, which is what ran. A value without names also needs the model's own call, in the same span, to say the same: LangChain does not check a call to a tool whose schema is a raw JSON Schema, as an MCP tool's, so a model that puts the order's number in `email` runs the tool that way.
 
 | The tool | The call | `params` |
 |---|---|---|
-| `get_order(order_id: str)` | any | checked |
+| `get_order(order_id: str)` | as the model asked for it | checked |
 | `cancel_order(order_id: str, reason: str)` | any | checked |
 | `ship_order(order_id: str, carrier: str = "any")` | with `order_id` only | checked |
 | | with both | checked when a model asked for exactly these arguments, else `error` |
@@ -89,12 +89,14 @@ The tool's span does not always name the arguments. A single text argument is th
 | `stock(count: int = 1, label: str = "")` | with a `label` like `blue` | checked |
 | | with a `label` like `5` | `error`: LangChain would make it the `count` too |
 
-It does not matter whether LangGraph's `ToolNode` runs the tool or your own node does, with `tool.invoke(tool_call["args"])` as in LangGraph's quickstart. When code changes a call between the model and the tool, highbar reads what the tool got.
+It does not matter whether LangGraph's `ToolNode` runs the tool or your own node does, with `tool.invoke(tool_call["args"])` as in LangGraph's quickstart. When code between the model and the tool changes a call, and the span has the names, highbar reads what the tool got. When the span has no names, the arguments are unknown.
 
 The arguments are also unknown, and a `params` check is an `error`, when:
 
 - no model's span in the trace declares the tool: the model is not traced, or only your code knows the tool;
-- a model asked for a name the tool does not declare, and LangChain ran the call without it;
+- the model asked for another field or name than the tool's schema says, and its call would leave the same value: `find_order(email="1042")` when only `order_id` is required;
+- your code called the tool, or changed the model's call, and the span has no names;
+- the model's reply is hidden (`hide_outputs`, `hide_output_messages`);
 - the value has a type the tool does not declare, and LangChain converted it, as `"5"` for a number;
 - the call failed, and no model asked for the arguments its span would mean;
 - the value is redacted (`hide_inputs`), or was cut short by a length limit.

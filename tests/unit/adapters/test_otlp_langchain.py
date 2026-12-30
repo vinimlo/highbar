@@ -45,6 +45,7 @@ ACTION = declares("input", input="object")
 PAYLOAD = declares("payload", payload="string")
 
 Asked = tuple[str, str, dict[str, Any] | str]
+ASKED: Asked = ("call_1", "act", ORDER)
 
 
 def _lines(*spans: dict[str, Any]) -> str:
@@ -101,7 +102,7 @@ def test_lg1_a_bare_value_of_another_instrumentation_is_not_seen_either(tmp_path
     bare = langchain_tool(TRACE, "act", "1042")
 
     # Its scope is not LangChain's: nothing says that it leaves the name out the same way.
-    text = line(model_span(TRACE, tools={"act": ONE}), bare)
+    text = line(model_span(TRACE, ASKED, tools={"act": ONE}), bare)
 
     _unseen(_only(tmp_path / "o.jsonl", text), "a bare value with no argument name")
 
@@ -124,7 +125,7 @@ def test_lg1_a_bare_value_of_another_instrumentation_is_not_seen_either(tmp_path
 def test_lg2_a_text_is_the_one_argument_that_can_hold_it(
     tmp_path: Path, schema: dict[str, Any], value: str, call_id: str | None
 ) -> None:
-    tool = _read(tmp_path, schema, value, call_id=call_id)
+    tool = _read(tmp_path, schema, value, {"order_id": value}, call_id=call_id)
 
     assert tool.has_args
     assert tool.args == {"order_id": value}
@@ -149,20 +150,22 @@ def test_lg2_each_provider_writes_the_schema_in_its_own_shape(
 ) -> None:
     # A tool the provider runs itself has no schema, and hides none of the others.
     tools = [{"type": "web_search_20250305", "name": "web_search"}, written, {"google_search": {}}]
-    text = _lines(model_span(TRACE, tools=tools), langchain_tool(TRACE, "act", "1042"))
+    text = _lines(model_span(TRACE, ASKED, tools=tools), langchain_tool(TRACE, "act", "1042"))
 
     assert _only(tmp_path / "o.jsonl", text).args == ORDER
 
 
 def test_lg2_the_models_span_may_come_after_the_tools_in_the_file(tmp_path: Path) -> None:
-    text = _lines(langchain_tool(TRACE, "act", "1042"), model_span(TRACE, tools={"act": ONE}))
+    text = _lines(
+        langchain_tool(TRACE, "act", "1042"), model_span(TRACE, ASKED, tools={"act": ONE})
+    )
 
     assert _only(tmp_path / "o.jsonl", text).args == ORDER
 
 
 def test_lg2_the_models_span_may_be_in_an_earlier_read(tmp_path: Path) -> None:
     path = tmp_path / "o.jsonl"
-    path.write_text(_lines(model_span(TRACE, tools={"act": ONE})), encoding="utf-8")
+    path.write_text(_lines(model_span(TRACE, ASKED, tools={"act": ONE})), encoding="utf-8")
     collector = FileTraceCollector(path, trace_format="otlp")
     first = collector.collect(since=0)
     with open(path, "a", encoding="utf-8") as f:
@@ -178,7 +181,7 @@ def test_lg2_the_models_span_may_be_in_an_earlier_read(tmp_path: Path) -> None:
 def test_lg2_the_models_span_may_be_in_another_file_of_a_glob(
     tmp_path: Path, model: str, tool: str
 ) -> None:
-    offered = _lines(model_span(TRACE, tools={"act": ONE}))
+    offered = _lines(model_span(TRACE, ASKED, tools={"act": ONE}))
     (tmp_path / f"{model}.jsonl").write_text(offered, encoding="utf-8")
     ran = _lines(langchain_tool(TRACE, "act", "1042"))
     (tmp_path / f"{tool}.jsonl").write_text(ran, encoding="utf-8")
@@ -193,7 +196,9 @@ def test_lg2_a_line_that_cannot_be_read_does_not_hide_the_arguments_of_the_other
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "o.jsonl"
-    spans = _lines(model_span(TRACE, tools={"act": ONE}), langchain_tool(TRACE, "act", "1042"))
+    spans = _lines(
+        model_span(TRACE, ASKED, tools={"act": ONE}), langchain_tool(TRACE, "act", "1042")
+    )
     path.write_text(spans + "not JSON\n", encoding="utf-8")
 
     for reader in (path, tmp_path / "*.jsonl"):
@@ -207,7 +212,7 @@ def test_lg2_a_line_that_cannot_be_read_does_not_hide_the_arguments_of_the_other
 def test_lg2_a_models_span_without_a_trace_does_not_refuse_its_line(
     tmp_path: Path, trace_id: str | None
 ) -> None:
-    lost = model_span(TRACE, tools={"act": ONE})
+    lost = model_span(TRACE, ASKED, tools={"act": ONE})
     lost["traceId"] = trace_id
 
     tool = _only(
@@ -297,10 +302,12 @@ def test_lg3_two_models_that_declare_the_tool_in_two_ways(tmp_path: Path) -> Non
     tool = langchain_tool(TRACE, "act", "1042")
 
     differ = _lines(
-        model_span(TRACE, tools={"act": ONE}), model_span(TRACE, tools={"act": renamed}), tool
+        model_span(TRACE, ASKED, tools={"act": ONE}),
+        model_span(TRACE, tools={"act": renamed}),
+        tool,
     )
     agree = _lines(
-        model_span(TRACE, tools={"act": ONE}), model_span(TRACE, tools={"act": CANCEL}), tool
+        model_span(TRACE, ASKED, tools={"act": ONE}), model_span(TRACE, tools={"act": CANCEL}), tool
     )
 
     _unseen(_only(tmp_path / "o.jsonl", differ), "'id' or 'order_id'")
@@ -321,7 +328,7 @@ def test_lg3_a_call_that_does_not_fit_the_schema_and_still_ran_is_not_seen(
 ) -> None:
     for call_id in ("call_1", None):
         tool = _read(tmp_path, schema, value, asked, call_id=call_id)
-        _unseen(tool, "a model asked for arguments that do not fit")
+        _unseen(tool, "asked for other arguments")
 
 
 def test_lg3_a_failed_call_may_have_failed_for_its_names(tmp_path: Path) -> None:
@@ -333,10 +340,10 @@ def test_lg3_a_failed_call_may_have_failed_for_its_names(tmp_path: Path) -> None
     down = _read(tmp_path, ONE, "1042", ORDER, status=failed)
     retried = _read(tmp_path, ONE, "1042", {"id": "1042"}, ORDER, status=failed, call_id=None)
 
-    _unseen(refused, "asked for arguments that do not fit")
+    _unseen(refused, "asked for other arguments")
     _unseen(by_code, "the call failed")
     assert down.args == ORDER
-    _unseen(retried, "asked for arguments that do not fit")
+    _unseen(retried, "asked for other arguments")
 
 
 def test_lg3_a_redacted_value_is_not_the_arguments(tmp_path: Path) -> None:
@@ -348,7 +355,7 @@ def test_lg3_an_object_cut_short_is_not_a_text(tmp_path: Path) -> None:
     cut = json.dumps(LATE)[:20]
 
     _unseen(_read(tmp_path, ONE, cut, mime_type="application/json"), "cut short")
-    assert _read(tmp_path, ONE, cut).args == {"order_id": cut}
+    assert _read(tmp_path, ONE, cut, {"order_id": cut}).args == {"order_id": cut}
 
 
 def test_lg3_a_tool_span_without_input_is_content_capture_off_as_before(tmp_path: Path) -> None:
@@ -378,7 +385,7 @@ def test_lg3_a_tool_span_without_input_is_content_capture_off_as_before(tmp_path
 def test_lg4_a_value_with_one_reading_is_read_by_the_schema(
     tmp_path: Path, schema: dict[str, Any], value: Any, args: dict[str, Any], call_id: str | None
 ) -> None:
-    tool = _read(tmp_path, schema, json.dumps(value), call_id=call_id)
+    tool = _read(tmp_path, schema, json.dumps(value), args, call_id=call_id)
 
     assert tool.has_args
     assert json.dumps(tool.args) == json.dumps(args)
@@ -388,7 +395,7 @@ def test_lg4_an_object_with_the_arguments_own_name_is_still_its_text(tmp_path: P
     """The instrumentation writes `act(order_id="1042")` bare, and never as this object."""
     value = json.dumps(ORDER)
 
-    assert _read(tmp_path, ONE, value).args == {"order_id": value}
+    assert _read(tmp_path, ONE, value, {"order_id": value}).args == {"order_id": value}
 
 
 @pytest.mark.parametrize("call_id", ["call_1", None])
@@ -447,6 +454,7 @@ def test_lg4_what_a_model_was_told_is_not_what_it_asked_for(tmp_path: Path) -> N
     told = model_span(TRACE, ("call_1", "act", LATE), tools={"act": CANCEL})
     for attribute in told["attributes"]:
         attribute["key"] = attribute["key"].replace("output_messages", "input_messages")
+    told["attributes"] += model_span(TRACE)["attributes"]  # and its reply asks for nothing
 
     _unseen(
         _only(tmp_path / "o.jsonl", _lines(told, langchain_tool(TRACE, "act", json.dumps(LATE))))
@@ -457,7 +465,7 @@ def test_lg4_a_strict_schema_requires_what_the_tool_does_not(tmp_path: Path) -> 
     """OpenAI's strict mode lists every argument as required, and keeps the defaults."""
     strict = {**CANCEL, "required": ["order_id", "reason"], "additionalProperties": False}
 
-    assert _read(tmp_path, strict, "1042").args == ORDER
+    assert _read(tmp_path, strict, "1042", ORDER).args == ORDER
     _unseen(_read(tmp_path, strict, json.dumps(LATE)), "more than one call")
     assert _read(tmp_path, strict, json.dumps(LATE), LATE).args == LATE
 
@@ -512,25 +520,33 @@ def test_lg5_a_genai_span_never_takes_a_schemas_names(tmp_path: Path) -> None:
 # 6. Code between the model and the tool changed the call, and kept its id (review of #142).
 
 
-def test_lg6_an_argument_renamed_on_the_way_is_not_the_name_the_model_used(tmp_path: Path) -> None:
-    _unseen(_read(tmp_path, CUSTOMER, "1042", {"email": "1042"}), "'email' or 'order_id'")
-    # Where the tool can only take it by one name, that is the one that ran.
-    assert _read(tmp_path, ONE, "1042", {"email": "1042"}).args == ORDER
-
-
-@pytest.mark.parametrize("asked", [{"input": LATE}, {"payload": json.dumps(LATE)}])
-def test_lg6_arguments_taken_out_of_one_are_read_by_the_names_the_tool_got(
-    tmp_path: Path, asked: dict[str, Any]
+@pytest.mark.parametrize("call_id", ["call_1", None])
+@pytest.mark.parametrize(
+    ("schema", "value", "asked"),
+    [
+        (CUSTOMER, "1042", {"email": "1042"}),
+        (ONE, "1042", {"email": "1042"}),
+        (BOTH, json.dumps(LATE), {"input": LATE}),
+        (BOTH, json.dumps(LATE), {"payload": json.dumps(LATE)}),
+        (ACTION, json.dumps(LATE), LATE),
+    ],
+    ids=["renamed", "renamed to the only one", "out of input", "out of a text", "into input"],
+)
+def test_lg6_arguments_code_moved_with_the_same_value_are_not_seen(
+    tmp_path: Path, schema: dict[str, Any], value: str, asked: dict[str, Any], call_id: str | None
 ) -> None:
-    assert _read(tmp_path, BOTH, json.dumps(LATE), asked).args == LATE
+    """The span is the one the model's own call would leave, had it run (see 8)."""
+    _unseen(_read(tmp_path, schema, value, asked, call_id=call_id))
 
 
-def test_lg6_arguments_put_into_one_are_read_by_the_name_the_tool_got(tmp_path: Path) -> None:
-    assert _read(tmp_path, ACTION, json.dumps(LATE), LATE, call_id=None).args == {"input": LATE}
+def test_lg6_a_value_changed_on_the_way_is_never_the_one_the_model_asked_for(
+    tmp_path: Path,
+) -> None:
+    """The names in the span are what the tool got, and a bare value has no name to trust."""
+    changed = {**LATE, "order_id": "9999"}
 
-
-def test_lg6_a_value_changed_on_the_way_is_the_one_the_tool_got(tmp_path: Path) -> None:
-    assert _read(tmp_path, ONE, "9999", ORDER).args == {"order_id": "9999"}
+    assert _read(tmp_path, BOTH, json.dumps(changed), LATE).args == changed
+    _unseen(_read(tmp_path, ONE, "9999", ORDER), "no model asked for this value")
 
 
 # 7. LangChain converts what it is given to the declared type, and the span holds what it was
@@ -587,13 +603,13 @@ def test_lg7_a_text_the_tool_would_refuse_for_the_other_argument_has_one_name(
 ) -> None:
     schema = declares(count={"type": declared, "default": None}, label=OPTIONAL_TEXT)
 
-    assert _read(tmp_path, schema, text).args == {"label": text}
+    assert _read(tmp_path, schema, text, {"label": text}).args == {"label": text}
 
 
 def test_lg7_a_required_text_leaves_the_number_out(tmp_path: Path) -> None:
     schema = declares("label", label="string", count={"type": "integer", "default": 1})
 
-    assert _read(tmp_path, schema, "5").args == {"label": "5"}
+    assert _read(tmp_path, schema, "5", {"label": "5"}).args == {"label": "5"}
 
 
 @pytest.mark.parametrize(
@@ -641,7 +657,8 @@ def test_lg7_a_bare_number_is_the_same_call_as_its_text(
     tmp_path: Path, declared: str, value: Any
 ) -> None:
     """`quantity(input: int)` runs with 5 for 5 and for "5", and both spans hold `5`."""
-    tool = _read(tmp_path, declares("input", input=declared), json.dumps(value))
+    asked = {"input": value}
+    tool = _read(tmp_path, declares("input", input=declared), json.dumps(value), asked)
 
     assert json.dumps(tool.args) == json.dumps({"input": value})
 
@@ -653,3 +670,99 @@ def test_lg7_only_the_same_argument_in_another_form_is_the_same_call(tmp_path: P
 
     _unseen(_read(tmp_path, either, "true"), "'input' or 'output'")
     _unseen(_read(tmp_path, date, '{"when": 1700000000}'), "more than one call")
+
+
+# 8. LangChain checks nothing of a call to a tool whose schema is a raw JSON Schema, as an MCP
+# tool's, and nothing in the span tells it from the others (third review of #142). So what a
+# model asked for can put a reading in doubt, though it never makes one.
+
+FIND = declares("order_id", order_id="string", email="string")
+
+
+@pytest.mark.parametrize("call_id", ["call_1", None])
+@pytest.mark.parametrize(
+    ("schema", "value", "asked"),
+    [
+        (FIND, "1042", {"email": "1042"}),
+        (FIND, "1042", {"order": "1042"}),
+        (PAYLOAD, json.dumps(LATE), LATE),
+        (PAYLOAD, '{"payload": [1]}', {"payload": [1]}),
+        (ACTION, json.dumps(LATE), LATE),
+        (BOTH, json.dumps(LATE), {"payload": json.dumps(LATE)}),
+    ],
+    ids=["another field", "no field", "names", "a type", "not in input", "in a text"],
+)
+def test_lg8_a_model_that_asked_for_other_arguments_puts_the_reading_in_doubt(
+    tmp_path: Path, schema: dict[str, Any], value: str, asked: dict[str, Any], call_id: str | None
+) -> None:
+    """`find(email="1042")` ran as it is: not `order_id="1042"`, which the model never sent."""
+    _unseen(_read(tmp_path, schema, value, asked, call_id=call_id), "asked for other arguments")
+
+
+def test_lg8_the_doubt_names_both_sides(tmp_path: Path) -> None:
+    _unseen(_read(tmp_path, FIND, "1042", {"email": "1042"}), "('email')", "('order_id')")
+
+
+def test_lg8_a_request_that_leaves_another_value_puts_nothing_in_doubt(tmp_path: Path) -> None:
+    assert _read(tmp_path, FIND, "1042", ORDER).args == ORDER
+    assert _read(tmp_path, FIND, "1042", {"email": "7"}, ORDER, call_id=None).args == ORDER
+    assert _read(tmp_path, FIND, "1042", {}, ORDER, call_id=None).args == ORDER
+
+
+@pytest.mark.parametrize("call_id", ["call_1", None])
+def test_lg8_a_request_that_cannot_be_read_puts_the_call_in_doubt(
+    tmp_path: Path, call_id: str | None
+) -> None:
+    _unseen(_read(tmp_path, FIND, "1042", '{"email": "10', call_id=call_id), "cannot be read")
+
+
+def _without_reply(model: dict[str, Any]) -> dict[str, Any]:
+    kept = [a for a in model["attributes"] if "output_messages" not in a["key"]]
+    return {**model, "attributes": kept}
+
+
+@pytest.mark.parametrize("call_id", ["call_1", None])
+def test_lg8_a_model_whose_reply_is_hidden_puts_the_call_in_doubt(
+    tmp_path: Path, call_id: str | None
+) -> None:
+    """With `hide_outputs` the spans do not say what the model asked for."""
+    hidden = _without_reply(model_span(TRACE, ("call_1", "act", ORDER), tools={"act": FIND}))
+    shown = model_span(TRACE, ("call_1", "act", ORDER), tools={"act": FIND})
+    ran = langchain_tool(TRACE, "act", "1042", call_id=call_id)
+
+    _unseen(_only(tmp_path / "o.jsonl", _lines(hidden, ran)), "cannot be read", "hide_outputs")
+    both = _only(tmp_path / "o.jsonl", _lines(hidden, shown, ran))
+    assert both.has_args == (call_id is not None)
+
+
+def test_lg8_a_model_that_failed_asked_for_nothing(tmp_path: Path) -> None:
+    failed = model_span(TRACE, tools={"act": FIND}, status={"code": 2, "message": "rate limit"})
+    text = _lines(
+        _without_reply(failed),
+        model_span(TRACE, ("call_1", "act", ORDER), tools={"act": FIND}),
+        langchain_tool(TRACE, "act", "1042", call_id=None),
+    )
+
+    assert _only(tmp_path / "o.jsonl", text).args == ORDER
+
+
+def test_lg8_a_model_that_was_offered_other_tools_hides_nothing(tmp_path: Path) -> None:
+    text = _lines(
+        _without_reply(model_span(TRACE, tools={"find": FIND})),
+        model_span(TRACE, ("call_1", "act", ORDER), tools={"act": FIND}),
+        langchain_tool(TRACE, "act", "1042", call_id=None),
+    )
+
+    assert _only(tmp_path / "o.jsonl", text).args == ORDER
+
+
+@pytest.mark.parametrize("call_id", ["call_1", None])
+def test_lg8_a_call_no_model_asked_for_is_read_only_by_the_names_in_its_span(
+    tmp_path: Path, call_id: str | None
+) -> None:
+    """Code sent it, and could have sent `email`, which a raw JSON Schema tool runs with."""
+    text = json.dumps(LATE)
+
+    assert _read(tmp_path, BOTH, text, call_id=call_id).args == LATE
+    for schema, value in ((FIND, "1042"), (PAYLOAD, text), (ACTION, text)):
+        _unseen(_read(tmp_path, schema, value, call_id=call_id), "no model asked for this value")

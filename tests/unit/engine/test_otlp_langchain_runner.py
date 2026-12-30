@@ -34,16 +34,26 @@ ONE = declares("order_id", order_id="string")
 
 class _Agent:
     """Writes the spans of one LangGraph turn: the tool's, after the one of the model that was
-    offered it with ``schema``, unless that is None."""
+    offered it with ``schema`` and ``asked`` for it, unless the schema is None."""
 
-    def __init__(self, path: Path, value: str, schema: dict[str, Any] | None, kind: str) -> None:
-        self._path, self._value, self._schema, self._kind = path, value, schema, kind
+    def __init__(
+        self,
+        path: Path,
+        value: str,
+        schema: dict[str, Any] | None,
+        asked: dict[str, Any],
+        kind: str,
+    ) -> None:
+        self._path, self._value, self._schema = path, value, schema
+        self._asked, self._kind = asked, kind
 
     def send(self, message: str, *, values: Any) -> str:
         spans = [langchain_tool(values.test_id, "get_order", self._value)]
         spans[0]["attributes"][0]["value"]["stringValue"] = self._kind
         if self._schema is not None:
-            spans.insert(0, model_span(values.test_id, tools={"get_order": self._schema}))
+            asked = ("call_1", "get_order", self._asked)
+            offered = {"get_order": self._schema}
+            spans.insert(0, model_span(values.test_id, asked, tools=offered))
         with open(self._path, "a", encoding="utf-8") as f:
             f.write("".join(line(one, scope=LANGCHAIN) for one in spans))
         return "ok"
@@ -55,6 +65,7 @@ def _run(
     *,
     schema: dict[str, Any] | None = ONE,
     value: str = "1042",
+    asked: dict[str, Any] = ORDER,
     kind: str = "TOOL",
 ) -> TestResult:
     path = tmp_path / "otel.jsonl"
@@ -67,7 +78,7 @@ def _run(
     )
     runner = Runner(
         adapter=MagicMock(),
-        client=_Agent(path, value, schema, kind),  # pyright: ignore[reportArgumentType]
+        client=_Agent(path, value, schema, asked, kind),  # pyright: ignore[reportArgumentType]
         collector=FileTraceCollector(path, trace_format="otlp"),
         assertions=[FunctionCallsAssertion()],
         reporter=MagicMock(),
@@ -125,8 +136,8 @@ def test_lg4_params_on_the_inner_names_fail_and_on_the_argument_pass(
 ) -> None:
     value = json.dumps(ORDER)
 
-    inner = _run(tmp_path, _params(order_id="1042"), schema=schema, value=value)
-    real = _run(tmp_path, _params(**args), schema=schema, value=value)
+    inner = _run(tmp_path, _params(order_id="1042"), schema=schema, value=value, asked=args)
+    real = _run(tmp_path, _params(**args), schema=schema, value=value, asked=args)
 
     assert (inner.status, real.status) == (Status.FAILED, Status.PASSED)
 
