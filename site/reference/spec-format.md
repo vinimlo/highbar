@@ -1,3 +1,8 @@
+---
+title: YAML spec format
+description: Every key of the YAML spec for agent tests, from the agent and its suites to tool calls, forbidden tools, budgets and matchers.
+---
+
 # Spec format
 
 Every key highbar accepts, by level. Any other key is an error, except keys that start with `x-`, which are skipped at every level. Times are in milliseconds.

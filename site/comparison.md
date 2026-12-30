@@ -1,3 +1,8 @@
+---
+title: Comparison with Promptfoo, DeepEval and other tools
+description: How highbar differs from Promptfoo, DeepEval, Langfuse, Inspect and agentest on tool call checks, LLM grading, repetition and CI.
+---
+
 # Comparison
 
 highbar does one thing: it checks, with deterministic assertions, the tool calls and the reply of an agent you run, from a YAML spec, and gates CI with its exit code. The tools below do more, and some of them overlap with that one thing. This page says where.

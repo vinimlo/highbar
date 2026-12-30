@@ -1,3 +1,8 @@
+---
+title: Assertions on tool calls and replies
+description: Check which tools an AI agent called, with which arguments and in what order, and what it replied, with matchers and JSON Schema.
+---
+
 # Assertions
 
 Everything a test checks goes under `expect`. A test needs at least one check, and every check must hold for the test to pass.

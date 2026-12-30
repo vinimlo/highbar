@@ -1,3 +1,8 @@
+---
+title: Guardrail tests for AI agents
+description: Test what an AI agent must not do, such as call a forbidden tool, repeat a card number or obey a prompt injection.
+---
+
 # Guardrails
 
 A guardrail test checks what the agent must not do. These are the tests that matter most when the agent goes wrong, and the easiest to get falsely green: a check that cannot fail looks exactly like a check that passed.

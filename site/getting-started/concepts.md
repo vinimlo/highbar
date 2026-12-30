@@ -1,3 +1,7 @@
+---
+description: How an agent test works in highbar, from the YAML spec and the trace of tool calls to its three results, passed, failed and error.
+---
+
 # Core concepts
 
 ## Specs, suites and tests

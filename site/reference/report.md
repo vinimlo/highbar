@@ -1,3 +1,8 @@
+---
+title: JSON, JUnit and Markdown reports
+description: Write the results of an agent test run to JSON, JUnit XML or Markdown for CI, with each test's tool calls, tokens and cost in the JSON.
+---
+
 # Report
 
 `highbar run --report json=<file>` writes the results to a file as well as to the terminal, so a run can be compared with another, kept as a CI artifact or read by a script, without parsing the output.
