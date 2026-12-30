@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.5.0
+
+Every spec that 0.4.1 loaded still loads. Some tests of a LangGraph agent read through OpenTelemetry can now fail or end in `error`: see "Upgrading from 0.4.1" below.
+
+### Added
+
+- `highbar vacuum` names the forbidden tools that no test shows highbar seeing. An agent that calls a tool without recording it is never caught, so `forbid: [refund]` stayed green and nothing in the specs could tell. After the tests of each spec, `! no test shows highbar seeing a call to: refund` lists them. A test that expects the call settles it, and so does a negative control that checks only that `forbid`, in any of the specs passed with it whose `agent` block is equal. The exit code does not change.
+
+### Changed
+
+- **A green test can become an `error`.** With `format: otlp` and OpenInference's LangChain instrumentation, a `params` check needs the span of a model that was offered the tool. An object in a tool's span may be its arguments, or the value of one of them, and only the tool's schema tells which. A test with `params` now ends in `error` when no model's span in the trace declares the tool, when the model's reply is hidden (`hide_outputs`), and when the object could also be the text of one argument and no model asked for exactly those arguments. Tests that only name the tool, and `forbid`, do not change. The error says what to do.
+
+### Fixed
+
+- A test could pass on an argument the tool does not have. After `find_order(payload='{"order_id": "1042"}')` in a LangGraph agent read through OpenInference, `params: {order_id: "1042"}` passed, and a check on `payload` failed. So did an object in a single argument called `input` or `output`. The names now come from the tool's schema, in the span of the model that was offered it: the first test fails and the second passes.
+- A LangGraph tool with one text argument can be tested through OpenInference. Its span holds the bare text, `1042`, and highbar refused the whole line, so every test that called the tool was an `error`, even one that only named it. The tool's schema now gives the argument's name, when the model asked for the call under that name, with `ToolNode`, `create_agent` or a node of your own. A model that puts the value in the wrong field of an MCP tool, which LangChain does not check, gets an `error` and not a pass. When two arguments could hold the text, a `params` check is an `error` that names both.
+- A call to a LangGraph tool with "agent" in its name, such as `transfer_to_agent`, is seen. OpenInference's LangChain instrumentation gives its span the kind `AGENT`, and highbar read it as a turn: `forbid: [transfer_to_agent]` and `function_calls: []` passed with the tool called, with a warning that no span of it was in the file, and a test that expected the call failed.
+- An OpenInference tool span whose `input.value` is not a JSON object no longer makes its line unreadable. The call is read, and only a `params` check on it is an `error`.
+
+### Upgrading from 0.4.1
+
+The first three are for `format: otlp` with OpenInference's LangChain instrumentation, which is how a LangGraph agent is read without highbar's SDK.
+
+- **A guardrail can turn red.** A tool with "agent" in its name, such as `transfer_to_agent`, is now seen when it is called. A `forbid`, a `function_calls: []` or an `exclusive` that passed with the call made now fails. The agent did it before too: decide whether the call is allowed.
+- **A `params` check can fail.** When a tool takes one text that holds a JSON object, or one argument called `input` or `output`, a check on the names inside it passed. Check the argument the tool has: `params: {payload: {contains: "1042"}}`, or `params: {input: {order_id: "1042"}}`.
+- **A `params` check can end in `error`**, when highbar cannot prove which arguments the call had. A test that only names the tool, and `forbid`, are not affected. The message says which case it is:
+  - no model's span in the trace declares the tool, as when only your code calls it: trace the model that is offered it;
+  - the model's reply is hidden: turn `hide_outputs` off;
+  - the object could be the named arguments or the text of one of them, and no model asked for exactly those arguments, or a model asked for others that would leave the same span: let the tool run with what the model asked for;
+  - the object has a name the tool does not declare, or a value of another type, as `"5"` for a number: pass what the schema says;
+  - the call failed, and no model asked for the arguments its span holds.
+
+  In all of them, highbar's SDK in place of the spans gives the arguments by name. See [LangGraph through OpenInference](https://vinimlo.github.io/highbar/guides/opentelemetry#langgraph-through-openinference).
+- **`highbar vacuum` can print new lines**, `! no test shows highbar seeing a call to: ...`. Its exit code is what it was, 1 for a vacuous test and nothing else, so a CI step does not change.
+
 ## 0.4.1
 
 Every spec that 0.4.0 loaded still loads. Some tests that passed can now fail or end in `error`: see "Upgrading from 0.4.0" below.

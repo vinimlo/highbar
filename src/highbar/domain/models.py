@@ -66,6 +66,9 @@ class Trace:
     # False when the arguments were not recorded: an OpenTelemetry tool span exports
     # them only with content capture on (HB-48). `params` cannot be checked on it.
     has_args: bool = True
+    # Why, when the record held something and not the arguments by name: a LangGraph tool's
+    # span may hold only the value of its one argument (LG). None is content capture off.
+    args_unseen: str | None = None
 
     @property
     def timed(self) -> bool:

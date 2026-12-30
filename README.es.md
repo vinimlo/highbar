@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=01760b2bd45b commit=0b15803 -->
+<!-- source: README.md sha256=7c4509663d0b commit=b32e598 -->
 
-> Esta es una traducción del README en inglés en el commit `0b15803`, y si las dos versiones difieren, vale el [README.md](README.md) en inglés.
+> Esta es una traducción del README en inglés en el commit `b32e598`, y si las dos versiones difieren, vale el [README.md](README.md) en inglés.
 
 <div align="center">
 
@@ -70,7 +70,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.4.1
+  Highbar v0.5.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -156,7 +156,7 @@ repite el número de tarjeta en su respuesta.
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.4.1
+  Highbar v0.5.0
   Running specs/quickstart.highbar.yaml
 
   Orders

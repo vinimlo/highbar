@@ -21,7 +21,7 @@ def _otlp(path: Path, *lines: str) -> FileTraceCollector:
 
 
 def test_the_mapping_is_versioned() -> None:
-    assert OTLP_MAPPING_VERSION == 0
+    assert OTLP_MAPPING_VERSION == 1
 
 
 def test_an_execute_tool_span_is_a_tool_record_of_its_trace(tmp_path: Path) -> None:
