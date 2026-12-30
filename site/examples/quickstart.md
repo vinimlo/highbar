@@ -1,3 +1,7 @@
+---
+description: A small FastAPI support agent and its YAML spec, with tests for tool calls, their order and a forbidden tool. It needs no API key.
+---
+
 # Quickstart agent
 
 The agent and spec that `highbar init` writes. The source is [`examples/quickstart`](https://github.com/vinimlo/highbar/tree/main/examples/quickstart) in the repository.

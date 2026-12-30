@@ -1,3 +1,7 @@
+---
+description: Record your AI agent's tool calls so tests can check them, with a Python decorator, one call where tools are dispatched, or JSON lines.
+---
+
 # Connecting your agent
 
 highbar learns what the agent did from a trace file the agent writes: one JSON line per tool call (`tool`) and one per message handled (`turn`). The file's location reaches the agent in one of two ways:

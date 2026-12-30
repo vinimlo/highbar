@@ -1,3 +1,7 @@
+---
+description: The JSON Lines format an agent in any language writes so that highbar can check its tool calls, their arguments, results and errors.
+---
+
 # Trace contract v1
 
 The trace file is how an agent tells highbar what it did. The Python SDK writes it; an agent in any other language writes it directly. The format is versioned so that both sides can change without breaking each other.
@@ -206,7 +210,7 @@ The mapping is versioned in highbar's code (`OTLP_MAPPING_VERSION`, now `0`). It
 |---|---|---|
 | a `tool` record | a span with `gen_ai.operation.name` = `execute_tool` | `openinference.span.kind` = `TOOL` |
 | `fn` | `gen_ai.tool.name`, else the span name after `execute_tool ` | `tool.name`, else the span name |
-| `args` | `gen_ai.tool.call.arguments`, a JSON object (as text or as a map) | `input.value` |
+| `args` | `gen_ai.tool.call.arguments`, a JSON object (as text or as a map) | `input.value`, a JSON object with the arguments by name; highbar takes any JSON object there for them |
 | `result` | `gen_ai.tool.call.result`; text that is JSON is parsed | `output.value` |
 | `error` | status `ERROR` (its message), or `error.type` | the same |
 | `started_at`, `ended_at` | `startTimeUnixNano`, `endTimeUnixNano`; unknown when missing, never 0 | the same |

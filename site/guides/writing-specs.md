@@ -1,3 +1,7 @@
+---
+description: Write a YAML spec that sends a message to an AI agent and says which tools it must call, with which arguments and in what order.
+---
+
 # Writing specs
 
 A spec is a YAML file whose name ends in `.highbar.yaml`. `highbar run` and `highbar validate` take a file or a directory; with no argument they use every spec under `specs/`.

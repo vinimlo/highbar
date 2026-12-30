@@ -1,3 +1,7 @@
+---
+description: Find out whether a prompt, model or flag change made an AI agent better or worse, from repeated runs and a statistical test.
+---
+
 # Comparing two configurations
 
 To tell whether a change made the agent better (a flag, a prompt, a model), run the same specs on each side with `--report json=` several times, and compare the reports:

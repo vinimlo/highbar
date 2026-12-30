@@ -1,3 +1,7 @@
+---
+description: Test a conversation with an AI agent turn by turn, in one session, reusing what an earlier tool call returned or the agent replied.
+---
+
 # Multi-turn tests
 
 A conversation is a test with `turns`. Each turn has its own trigger and expectations, and the turns run in order against the same agent, in the same session:

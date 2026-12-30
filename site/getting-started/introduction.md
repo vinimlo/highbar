@@ -1,3 +1,8 @@
+---
+title: Introduction to evals for AI agents
+description: Test what an AI agent does, not only what it answers, by checking its tool calls, their order and their arguments with no LLM as judge.
+---
+
 # Introduction
 
 highbar runs evals for AI agents that behave like tests. You state what the agent must do for a message, highbar sends the message to the agent you ship, and it checks what the agent did: the tools it called, in which order, with which arguments, and what it answered.

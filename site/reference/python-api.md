@@ -1,3 +1,7 @@
+---
+description: Run a highbar spec from a Python script with highbar.run, and read how many tests passed, failed or errored in the summary it returns.
+---
+
 # Python API
 
 ```python

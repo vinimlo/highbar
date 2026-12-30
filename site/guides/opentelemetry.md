@@ -1,3 +1,7 @@
+---
+description: Test the tool calls of an agent instrumented with OpenTelemetry, from the spans the Collector writes to a file, without highbar's SDK.
+---
+
 # OpenTelemetry traces
 
 An agent already instrumented with OpenTelemetry does not need highbar's SDK: highbar can read the spans it exports. The OpenTelemetry Collector writes them to a file with its `file` exporter, and highbar reads that file as it reads its own [trace contract](/reference/trace-contract), from where it stopped last time.
@@ -68,6 +72,29 @@ A span of a trace highbar did send, read after its own test's window, is that te
 A tool call is a span that the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/) (in Development status, so they may still change) call `execute_tool`, or an OpenInference `TOOL` span. A turn, with its reply text and its tokens, is an `invoke_agent` span or an OpenInference `AGENT` span. The full mapping is in [the trace contract](/reference/trace-contract#opentelemetry-spans-otlp). Other spans (`chat`, `LLM`, `RETRIEVER`...) are not read yet.
 
 A span with status `ERROR`, or with an `error.type`, is a failed call: it does not satisfy an expected call unless the call declares `error`, and a `forbid` fails on it as on any call.
+
+### LangGraph through OpenInference
+
+Tested with `openinference-instrumentation-langchain` 0.1.94, LangGraph 1.3.6 and highbar 0.4.1. Three cases need care:
+
+- **A call whose only argument is a text.** The span holds the bare text, `1042`, and highbar needs `{"order_id": "1042"}`. The test ends in `error`. A single argument of another type is read, unless it is called `input` or `output`, and so is a call with two arguments.
+- **A call whose only argument reaches the span as a JSON object without its name.** That is a text that is a JSON object, or an object in an argument called `input` or `output`. highbar takes it for the arguments, so **the test can pass on a name the call does not have**. After `find_order(payload='{"order_id": "1042"}')`, `params: {order_id: "1042"}` passes, and a check on `payload` fails.
+- **No tool called, in a test that checks tool calls.** The test ends in `error`. The instrumentation writes an `AGENT` span only for a graph or a node with "agent" in its name, and a graph is called `LangGraph` unless you name it. With a name, as in `create_agent(model, tools, name="support_agent")`, this test passes.
+
+```text
+→ otel/traces.jsonl line 2: input.value of 'get_order' must be a JSON object, got int
+→ not observed: no span in otel/traces.jsonl carries this test's trace id (…, sent in traceparent). …
+```
+
+For the first two cases, what works today is highbar's SDK in place of the spans. It records each argument by name. Put LangChain's `@tool` above `@hb.tool`, and see [connecting your agent](/guides/connecting-your-agent) for the rest:
+
+```python
+@tool
+@hb.tool
+def get_order(order_id: str) -> dict:
+    """Look an order up."""
+    return db.orders.get(order_id)
+```
 
 ## List the tools
 

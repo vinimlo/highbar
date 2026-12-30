@@ -1,3 +1,7 @@
+---
+description: Run the same AI agent test several times, say how many runs must pass with min_pass, and gate CI on the exit code.
+---
+
 # Repetition and CI gates
 
 An agent built on an LLM gives different answers to the same message. A test that ran once and passed may pass two times in five. `runs` sends the message several times, each as its own execution, and `min_pass` says how many must pass.
