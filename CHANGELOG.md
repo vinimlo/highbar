@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `highbar vacuum` names the forbidden tools that no test shows highbar seeing. An agent that calls a tool without recording it is never caught, so `forbid: [refund]` stayed green and nothing in the specs could tell. After the tests of each spec, `! no test shows highbar seeing a call to: refund` lists them. A test that expects the call settles it, and so does a negative control that checks only that `forbid`, in any of the specs passed with it whose `agent` block is equal. The exit code does not change.
+
 ### Changed
 
 - **A green test can become an `error`.** With `format: otlp` and OpenInference's LangChain instrumentation, a `params` check needs the span of a model that was offered the tool. An object in a tool's span may be its arguments, or the value of one of them, and only the tool's schema tells which. A test with `params` now ends in `error` when no model's span in the trace declares the tool, when the model's reply is hidden (`hide_outputs`), and when the object could also be the text of one argument and no model asked for exactly those arguments. Tests that only name the tool, and `forbid`, do not change. The error says what to do.
