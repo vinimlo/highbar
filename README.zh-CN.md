@@ -1,6 +1,6 @@
-<!-- source: README.md sha256=01760b2bd45b commit=0b15803 -->
+<!-- source: README.md sha256=7c4509663d0b commit=b32e598 -->
 
-> 本文译自英文 [README.md](README.md) 在提交 0b15803 时的版本，两者如有出入，以英文版为准。
+> 本文译自英文 [README.md](README.md) 在提交 b32e598 时的版本，两者如有出入，以英文版为准。
 
 <div align="center">
 
@@ -59,7 +59,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.4.1
+  Highbar v0.5.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -138,7 +138,7 @@ suites:
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.4.1
+  Highbar v0.5.0
   Running specs/quickstart.highbar.yaml
 
   Orders
