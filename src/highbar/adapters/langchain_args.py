@@ -6,20 +6,22 @@ anything else is a JSON object with the names. So `1042` names nothing, and an o
 the arguments, or the value of the only one.
 
 The names come from the tool's schema, which the span of a model that was offered the tool
-carries. Of the calls the instrumentation would have written as that value, the ones that
-fit the schema are its readings, and only a single one is read. The values are always those
-of the tool's span, which is what ran: code between the model and the tool can change both.
+carries. Of the calls the instrumentation would have written as that value, the ones the
+tool would run with are its readings, and only a single one is read, if its types are the
+declared ones. LangChain makes ``"5"`` a 5 for a number, and the span holds the ``"5"``: such
+a call is a reading that leaves the others in doubt, and is never read itself. The values are
+always those of the tool's span: code between the model and the tool can change both.
 
 What the models asked for is used for two things. An object that is also a possible text of
 one argument is the named arguments when a model asked for exactly them. And a request that
 does not fit the schema, but that LangChain runs anyway (it drops a name the tool does not
-declare, and makes ``"5"`` a 5) or that failed, leaves the call unknown: its span would be
-the same.
+declare) or that failed, leaves the call unknown: its span would be the same.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,6 +32,10 @@ SCOPE = "openinference.instrumentation.langchain"
 # The names whose value the instrumentation writes bare, whatever its type.
 _BARE_NAMES = ("input", "output")
 _REDACTED = "__REDACTED__"
+# The texts Pydantic makes a boolean, in any case.
+_BOOLEAN_TEXTS = frozenset(
+    ("true", "false", "t", "f", "yes", "no", "y", "n", "on", "off", "1", "0")
+)
 _SDK = "record the tool with highbar's SDK"
 # A chain of references longer than this leads nowhere.
 _DEEPEST = 20
@@ -117,12 +123,12 @@ def read_arguments(
             "no model's span of the trace declares the tool, so nothing names what its span "
             f"holds: trace the model that is offered it, or {_SDK}"
         )
-    readings: list[dict[str, Any]] = []
-    for schema in schemas:
-        for reading in _readings(raw, value, schema):
-            if not any(_same(reading, other) for other in readings):
-                readings.append(reading)
-    if not readings:
+    calls = [(call, schema) for schema in schemas for call in _readings(raw, value, schema)]
+    # The ones whose types are the declared ones, and the ones the tool would convert.
+    fitting = _distinct([call for call, schema in calls if _fits(call, schema)])
+    converted = [call for call, _ in calls if not _is_other_form(call, fitting)]
+    readings = _distinct([*fitting, *converted])
+    if not fitting:
         return None, f"what its span holds does not fit the arguments the tool declares: {_SDK}"
 
     # What a model asked for that would have left this same span.
@@ -130,7 +136,7 @@ def read_arguments(
     if len(readings) == 1:
         (args,) = readings
     else:
-        named = [r for r in readings if _same(r, value)]
+        named = [r for r in fitting if _same(r, value)]
         settled = alike and all(_same(a, value) for a in alike)
         if not named or not settled or any(r.args is None for r in asked):
             options = _options(readings, value)
@@ -150,7 +156,8 @@ def read_arguments(
 
 
 def _readings(raw: Any, value: Any, schema: dict[str, Any]) -> list[dict[str, Any]]:
-    """The calls that fit ``schema`` and that the instrumentation would write as ``raw``."""
+    """The calls a tool with ``schema`` would run with, and that the instrumentation would
+    write as ``raw``."""
     names = as_dict(schema.get("properties")) or {}
     calls: list[dict[str, Any]] = [{name: raw} for name in names if isinstance(raw, str)]
     calls += [{name: value} for name in _BARE_NAMES if name in names]
@@ -161,8 +168,21 @@ def _readings(raw: Any, value: Any, schema: dict[str, Any]) -> list[dict[str, An
         for call in calls
         if _writes(call, raw, value)
         and _required(schema) <= call.keys() <= names.keys()
-        and all(_allows(names[name], given, schema) for name, given in call.items())
+        and _fits(call, schema, converted=True)
     ]
+
+
+def _fits(call: dict[str, Any], schema: dict[str, Any], *, converted: bool = False) -> bool:
+    """Whether the type of each value is the declared one, or can be ``converted`` to it."""
+    names = as_dict(schema.get("properties")) or {}
+    return all(_allows(names[name], given, schema, converted) for name, given in call.items())
+
+
+def _is_other_form(call: dict[str, Any], fitting: list[dict[str, Any]]) -> bool:
+    """Whether ``call`` is one of ``fitting`` in another form: an ``input`` that is a number
+    has the same span, and runs the same, given 5 or "5"."""
+    names = [*call]
+    return len(names) == 1 and names[0] in _BARE_NAMES and any([*f] == names for f in fitting)
 
 
 def _writes(args: dict[str, Any], raw: Any, value: Any) -> bool:
@@ -192,25 +212,33 @@ def _runs(args: dict[str, Any], schemas: list[dict[str, Any]]) -> bool:
     return any(_required(schema) <= args.keys() for schema in schemas)
 
 
-def _allows(schema: Any, value: Any, root: dict[str, Any], depth: int = 0) -> bool:
-    """Whether the type of ``value`` is one ``schema`` allows. What cannot be read allows
-    any: one more reading leaves a call unknown, and one less could name it wrong."""
+def _allows(schema: Any, value: Any, root: dict[str, Any], converted: bool, depth: int = 0) -> bool:
+    """Whether the type of ``value`` is one ``schema`` allows, or can be ``converted`` to one.
+    What cannot be read allows any: one more reading leaves a call unknown, and one less could
+    name it wrong."""
     rules = as_dict(schema)
     if rules is None or depth > _DEEPEST:
         return True
+
+    def allows(part: Any) -> bool:
+        return _allows(part, value, root, converted, depth + 1)
+
     if isinstance(reference := rules.get("$ref"), str):
         found: Any = root if reference.startswith("#/") else None
         for part in reference.split("/")[1:]:
             found = (as_dict(found) or {}).get(part)
-        return _allows(found, value, root, depth + 1)
+        return allows(found)
     for key in ("anyOf", "oneOf"):
         if options := as_list(rules.get(key)):
-            return any(_allows(option, value, root, depth + 1) for option in options)
-    if not all(_allows(part, value, root, depth + 1) for part in as_list(rules.get("allOf")) or []):
+            return any(allows(option) for option in options)
+    if not all(allows(part) for part in as_list(rules.get("allOf")) or []):
         return False
     declared = rules.get("type")
     types = [declared] if isinstance(declared, str) else as_list(declared)
-    return not types or any(_is_a(value, str(name).lower()) for name in types)
+    return not types or any(
+        _is_a(value, str(name).lower()) or (converted and _becomes(value, str(name).lower()))
+        for name in types
+    )
 
 
 def _is_a(value: Any, name: str) -> bool:
@@ -226,6 +254,30 @@ def _is_a(value: Any, name: str) -> bool:
         "null": type(None),
     }
     return name not in kinds or isinstance(value, kinds[name])
+
+
+def _becomes(value: Any, name: str) -> bool:
+    """Whether Pydantic would make ``value`` one of the type ``name``, or could: a string can
+    be a date, which takes a number."""
+    if name == "string":
+        return isinstance(value, (int, float))
+    if name == "boolean":
+        return value.lower() in _BOOLEAN_TEXTS if isinstance(value, str) else value in (0, 1)
+    if name not in ("integer", "number"):
+        return False
+    if isinstance(value, str):
+        try:
+            number = float(value)
+        except ValueError:
+            return False
+        # An integer too long for a float is infinite as one, and has digits.
+        long = math.isinf(number) and any(c.isdigit() for c in value)
+        return name == "number" or number.is_integer() or long
+    return isinstance(value, bool)
+
+
+def _distinct(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [c for n, c in enumerate(calls) if not any(_same(c, other) for other in calls[:n])]
 
 
 def _options(readings: list[dict[str, Any]], value: Any) -> str:

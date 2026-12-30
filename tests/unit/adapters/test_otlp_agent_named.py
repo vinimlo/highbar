@@ -4,6 +4,7 @@ span kind AGENT for any run named so, and `tool.name` for a tool's run only.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -52,3 +53,29 @@ def test_lg7_an_agent_is_still_a_turn(tmp_path: Path) -> None:
         window = collector.collect(since=0)
         assert (len(window.tools), len(window.turns)) == (0, 1)
         assert collector.recorded(["transfer_to_agent"]) == frozenset()
+
+
+def test_lg7_a_model_with_agent_in_its_name_still_names_its_tools_arguments(
+    tmp_path: Path,
+) -> None:
+    """`model.with_config(run_name="support-agent-model")`: its span is a turn, as before, and
+    says what the tools take and what it asked for."""
+    cancel = declares("order_id", order_id="string", reason={"type": "string", "default": "-"})
+    both = {"order_id": "1042", "reason": "late"}
+    model = model_span(TRACE, ("call_1", "cancel", both), tools={"cancel": cancel})
+    for attribute in model["attributes"]:
+        if attribute["key"] == "openinference.span.kind":
+            attribute["value"] = {"stringValue": "AGENT"}
+    path = tmp_path / "o.jsonl"
+    ran = langchain_tool(TRACE, "cancel", json.dumps(both))
+
+    path.write_text(_lines(model, ran), encoding="utf-8")
+    window = FileTraceCollector(path, trace_format="otlp").collect(since=0)
+    assert [tool.args for tool in window.tools] == [both]
+    assert len(window.turns) == 1
+
+    # Another instrumentation's agent span is a turn, and nothing else.
+    path.write_text(line(model) + _lines(ran), encoding="utf-8")
+    window = FileTraceCollector(path, trace_format="otlp").collect(since=0)
+    assert [tool.has_args for tool in window.tools] == [False]
+    assert len(window.turns) == 1

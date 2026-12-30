@@ -310,12 +310,11 @@ def test_lg3_two_models_that_declare_the_tool_in_two_ways(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("schema", "asked", "value"),
     [
-        # Each one ran: LangChain drops a name the tool does not declare, and makes "5" a 5.
+        # Each one ran: LangChain drops a name the tool does not declare.
         (declares(order_id=OPTIONAL_TEXT), {"order": "1042"}, "1042"),
-        (declares(count="integer", note="string"), {"count": "5"}, "5"),
         (ONE, {"order_id": "1042", "x": "y"}, '{"order_id": "1042", "x": "y"}'),
     ],
-    ids=["a name it does not declare", "a text for a number", "one name too many"],
+    ids=["a name it does not declare", "one name too many"],
 )
 def test_lg3_a_call_that_does_not_fit_the_schema_and_still_ran_is_not_seen(
     tmp_path: Path, schema: dict[str, Any], asked: dict[str, Any], value: str
@@ -532,3 +531,125 @@ def test_lg6_arguments_put_into_one_are_read_by_the_name_the_tool_got(tmp_path: 
 
 def test_lg6_a_value_changed_on_the_way_is_the_one_the_tool_got(tmp_path: Path) -> None:
     assert _read(tmp_path, ONE, "9999", ORDER).args == {"order_id": "9999"}
+
+
+# 7. LangChain converts what it is given to the declared type, and the span holds what it was
+# given (second review of #142). A call it would convert may be the one that ran.
+
+
+@pytest.mark.parametrize(
+    ("declared", "text"),
+    [
+        ("integer", "5"),
+        ("integer", " 5 "),
+        ("integer", "5.0"),
+        ("integer", "1_000"),
+        ("integer", "9" * 400),
+        ("number", "9.90"),
+        ("number", "1e3"),
+        ("number", "nan"),
+        ("boolean", "true"),
+        ("boolean", "Yes"),
+        ("boolean", "off"),
+        ("boolean", "1"),
+        ({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "5"),
+    ],
+)
+def test_lg7_a_text_the_tool_would_take_as_a_number_may_be_that_argument(
+    tmp_path: Path, declared: Any, text: str
+) -> None:
+    """`stock(count: int = 1, label: str | None = None)` ran with count=5: not label="5"."""
+    typed: dict[str, Any] = {"type": declared} if isinstance(declared, str) else declared
+    schema = declares(count={**typed, "default": 1}, label=OPTIONAL_TEXT)
+
+    for asked in ({"count": 7}, {"count": text}, {"label": text}):
+        _unseen(_read(tmp_path, schema, text, asked), "'count' or 'label'")
+
+
+@pytest.mark.parametrize(
+    ("declared", "text"),
+    [
+        ("integer", "5.5"),
+        ("integer", "five"),
+        ("integer", "true"),
+        ("integer", "inf"),
+        ("number", "9,90"),
+        ("boolean", "2"),
+        ("boolean", "maybe"),
+        ("array", "[1]"),
+        ("array", "5"),
+        ("object", "{}"),
+        ("null", "null"),
+    ],
+)
+def test_lg7_a_text_the_tool_would_refuse_for_the_other_argument_has_one_name(
+    tmp_path: Path, declared: str, text: str
+) -> None:
+    schema = declares(count={"type": declared, "default": None}, label=OPTIONAL_TEXT)
+
+    assert _read(tmp_path, schema, text).args == {"label": text}
+
+
+def test_lg7_a_required_text_leaves_the_number_out(tmp_path: Path) -> None:
+    schema = declares("label", label="string", count={"type": "integer", "default": 1})
+
+    assert _read(tmp_path, schema, "5").args == {"label": "5"}
+
+
+@pytest.mark.parametrize(
+    ("declared", "given"),
+    [
+        ({"type": "integer"}, "5"),
+        ({"type": "integer"}, True),
+        ({"type": "number"}, False),
+        ({"type": "boolean"}, 1),
+        ({"type": "boolean"}, 0.0),
+    ],
+)
+def test_lg7_an_object_the_tool_would_convert_may_be_the_named_arguments(
+    tmp_path: Path, declared: dict[str, Any], given: Any
+) -> None:
+    """Not only the text of `note`, and never the values the tool did not run with."""
+    schema = declares(note=OPTIONAL_TEXT, count={**declared, "default": None})
+    ran = {"note": "x", "count": given}
+
+    for asked in ({"note": "x", "count": None}, ran, {"note": json.dumps(ran)}):
+        _unseen(_read(tmp_path, schema, json.dumps(ran), asked), "more than one call")
+
+
+def test_lg7_a_number_may_be_a_date(tmp_path: Path) -> None:
+    schema = declares(
+        "note", note="string", when={"type": "string", "format": "date-time", "default": None}
+    )
+    ran = {"note": "x", "when": 1700000000}
+
+    _unseen(_read(tmp_path, schema, json.dumps(ran), ran), "more than one call")
+
+
+def test_lg7_a_value_the_tool_would_convert_is_never_the_reading(tmp_path: Path) -> None:
+    for schema, value in (
+        (declares("count", count="integer"), "5"),
+        (declares("a", "b", a="integer", b="string"), '{"a": "5", "b": "x"}'),
+    ):
+        _unseen(_read(tmp_path, schema, value), "does not fit")
+
+
+@pytest.mark.parametrize(
+    ("declared", "value"), [("integer", 5), ("number", 9.9), ("boolean", True), ("integer", 5.0)]
+)
+def test_lg7_a_bare_number_is_the_same_call_as_its_text(
+    tmp_path: Path, declared: str, value: Any
+) -> None:
+    """`quantity(input: int)` runs with 5 for 5 and for "5", and both spans hold `5`."""
+    tool = _read(tmp_path, declares("input", input=declared), json.dumps(value))
+
+    assert json.dumps(tool.args) == json.dumps({"input": value})
+
+
+def test_lg7_only_the_same_argument_in_another_form_is_the_same_call(tmp_path: Path) -> None:
+    """`output` may have got the `true`, as a 1; and `when` a number, or the whole text."""
+    either = declares(input=OPTIONAL_TEXT, output={"type": "integer", "default": 0})
+    date = declares("when", when={"type": "string", "format": "date-time"})
+
+    _unseen(_read(tmp_path, either, "true"), "'input' or 'output'")
+    _unseen(_read(tmp_path, date, '{"when": 1700000000}'), "more than one call")

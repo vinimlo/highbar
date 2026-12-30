@@ -16,7 +16,8 @@ The mapping is versioned here, with the conventions it was written against:
   (``output.value``, ``llm.token_count.prompt`` and ``completion``, ``llm.model_name``,
   ``llm.provider``). An ``LLM`` span is read for one thing, the names of a tool's arguments:
   the tools it was offered (``llm.tools.N.tool.json_schema``) and the calls it asked for
-  (``llm.output_messages.N.message.tool_calls.M``).
+  (``llm.output_messages.N.message.tool_calls.M``). LangChain's instrumentation writes a
+  model with "agent" in its name as ``AGENT``: a turn, read for the same names.
 
 A failed call is a span with status ERROR or an ``error.type``. Spans of other kinds
 (``chat``, ``RETRIEVER``...) are not read in v1.
@@ -99,7 +100,9 @@ def add_otlp(window: Window, request: dict[str, Any], models: Models) -> None:
             tools.append(_tool(span, attrs, scope))
         elif kind == "turn":
             turns.append(_turn(span, attrs))
-        elif kind == "model" and (trace_id := _known_trace(span)) is not None:
+        # A model with "agent" in its name has the span kind of an agent (see ``_kind``).
+        names = kind == "model" or (kind == "turn" and scope == langchain_args.SCOPE)
+        if names and (trace_id := _known_trace(span)) is not None:
             said.append((trace_id, _offered(attrs), _asked(attrs)))
     window.tools.extend(tools)
     window.turns.extend(turns)

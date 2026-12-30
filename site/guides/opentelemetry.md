@@ -86,13 +86,16 @@ The tool's span does not always name the arguments. A single text argument is th
 | `ship_order(order_id: str, carrier: str = "any")` | with `order_id` only | checked |
 | | with both | checked when a model asked for exactly these arguments, else `error` |
 | `find_customer(email: str = "", order_id: str = "")` | with one of them | `error`: the text could be either |
+| `stock(count: int = 1, label: str = "")` | with a `label` like `blue` | checked |
+| | with a `label` like `5` | `error`: LangChain would make it the `count` too |
 
 It does not matter whether LangGraph's `ToolNode` runs the tool or your own node does, with `tool.invoke(tool_call["args"])` as in LangGraph's quickstart. When code changes a call between the model and the tool, highbar reads what the tool got.
 
 The arguments are also unknown, and a `params` check is an `error`, when:
 
 - no model's span in the trace declares the tool: the model is not traced, or only your code knows the tool;
-- a model asked for a name the tool does not declare, or for another type, and LangChain ran the call without it or converted it;
+- a model asked for a name the tool does not declare, and LangChain ran the call without it;
+- the value has a type the tool does not declare, and LangChain converted it, as `"5"` for a number;
 - the call failed, and no model asked for the arguments its span would mean;
 - the value is redacted (`hide_inputs`), or was cut short by a length limit.
 
