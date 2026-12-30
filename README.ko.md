@@ -60,7 +60,7 @@ highbar run
 <!-- output: quickstart -->
 ```text
 
-  Highbar v0.4.1
+  Highbar v0.5.0
   Running specs/quickstart.highbar.yaml
 
   Orders
@@ -139,7 +139,7 @@ suites:
 <!-- output: quickstart-broken -->
 ```text
 
-  Highbar v0.4.1
+  Highbar v0.5.0
   Running specs/quickstart.highbar.yaml
 
   Orders
